@@ -16,6 +16,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from train_pi05_frs.utils.metrics import EvaluationResult
+from train_pi05_frs.utils.ablation_analysis import metric_scope_label
 
 
 _HISTORY_FIELDS = frozenset(
@@ -132,6 +133,7 @@ def plot_single_hand_training_overview(
     output_path: pathlib.Path,
     min_rank_satisfied: float = 0.8,
     min_low_safe: float = 0.9,
+    action_dimensions: int = 9,
 ) -> pathlib.Path:
     rows = _read_rows(history_path)
     fig, axes = plt.subplots(6, 1, figsize=(11, 20), sharex=True)
@@ -157,7 +159,7 @@ def plot_single_hand_training_overview(
         ("val_mse_vla_gt", "MSE(VLA, GT), frozen", "#555555"),
     ):
         _series(axes[2], rows, field, label, color)
-    _finish(axes[2], "9D arm validation decode errors (gripper excluded)", "MSE")
+    _finish(axes[2], metric_scope_label(action_dimensions) + " validation decode errors", "MSE")
 
     _series(axes[3], rows, "val_gt_gain", "GT gain", "#55A868")
     _series(
@@ -196,7 +198,7 @@ def plot_single_hand_training_overview(
         axes[4],
         rows,
         "checkpoint_selection_feasible",
-        "checkpoint feasible",
+        "checkpoint feasible (original 9D selection)",
         "#222222",
         linestyle=":",
     )
@@ -234,7 +236,8 @@ def plot_single_hand_training_overview(
         fontsize=7,
     )
     axes[5].set_xlabel("epoch")
-    fig.suptitle("Single-hand FRS training overview", fontsize=15)
+    fig.suptitle(f"Single-hand FRS training overview | {metric_scope_label(action_dimensions)}\n"
+                 "Raw output metrics; training objective and checkpoint selection unchanged", fontsize=12)
     return _save(fig, output_path)
 
 
@@ -263,7 +266,7 @@ def _region_masks(result: EvaluationResult, gates: np.ndarray) -> tuple[tuple[st
 
 
 def plot_single_hand_behavior(
-    result: EvaluationResult, *, output_path: pathlib.Path
+    result: EvaluationResult, *, output_path: pathlib.Path, action_dimensions: int = 9
 ) -> pathlib.Path:
     samples = _required_samples(result)
     masks = _region_masks(result, samples["sample_gate_w"])
@@ -309,7 +312,7 @@ def plot_single_hand_behavior(
             f"{region.title()} Gate (n={count}): normalized behavior",
             "ratio",
         )
-    fig.suptitle("Single-hand FRS behavior by Gate region", fontsize=15)
+    fig.suptitle(f"FRS behavior | {metric_scope_label(action_dimensions)}\nNormalized raw output; full-horizon MSE", fontsize=13)
     return _save(fig, output_path)
 
 
@@ -318,6 +321,7 @@ def plot_single_hand_gate_diagnostics(
     result: EvaluationResult,
     *,
     output_path: pathlib.Path,
+    action_dimensions: int = 9,
 ) -> pathlib.Path:
     rows = _read_rows(history_path)
     samples = _required_samples(result)
@@ -367,7 +371,7 @@ def plot_single_hand_gate_diagnostics(
     axes[1, 1].set_xlabel("Gate weight")
     _finish(axes[1, 1], "Latest Gate vs GT gain", "MSE(VLA,GT) - MSE(FRS,GT)")
     fig.colorbar(scatter, ax=axes[1, 1], fraction=0.046, pad=0.04, label="tactile change")
-    fig.suptitle("Single-hand FRS Gate diagnostics", fontsize=15)
+    fig.suptitle(f"Gate diagnostics | {metric_scope_label(action_dimensions)}\nNormalized raw output; same tactile Gate in both reports", fontsize=13)
     return _save(fig, output_path)
 
 
@@ -404,6 +408,7 @@ def plot_single_hand_action_examples(
     pairs: Any | None = None,
     *,
     output_path: pathlib.Path,
+    action_dimensions: int = 9,
 ) -> pathlib.Path:
     samples = _required_samples(result)
     if result.predictions is None or result.gt_actions is None or result.vla_actions is None:
@@ -448,7 +453,7 @@ def plot_single_hand_action_examples(
         ):
             axes[row, 0].plot(
                 steps,
-                np.linalg.norm(left[position] - right[position], axis=1),
+                np.linalg.norm(left[position, :, :action_dimensions] - right[position, :, :action_dimensions], axis=1),
                 label=curve_label,
                 linestyle=linestyle,
                 marker="o",
@@ -457,11 +462,12 @@ def plot_single_hand_action_examples(
         axes[row, 0].set_xlabel("horizon step")
 
         for column, difference, title in (
-            (1, prediction[position] - vla_action[position], "FRS - VLA"),
-            (2, prediction[position] - gt_action[position], "FRS - GT"),
+            (1, prediction[position, :, :action_dimensions] - vla_action[position, :, :action_dimensions], "FRS - VLA"),
+            (2, prediction[position, :, :action_dimensions] - gt_action[position, :, :action_dimensions], "FRS - GT"),
         ):
             image = axes[row, column].imshow(difference, aspect="auto", cmap="coolwarm")
-            axes[row, column].axvline(gripper, color="#222222", linestyle="--")
+            if action_dimensions == 10:
+                axes[row, column].axvline(gripper, color="#222222", linestyle="--")
             axes[row, column].set_title(title, loc="left", fontsize=10)
             axes[row, column].set_xlabel("action dimension")
             axes[row, column].set_ylabel("horizon step")
@@ -480,11 +486,12 @@ def plot_single_hand_action_examples(
             )
         _finish(
             axes[row, 3],
-            f"Raw FRS gripper dim {gripper} (deployment uses VLA)",
+            f"Raw gripper {gripper} ({'included in' if action_dimensions == 10 else 'excluded from'} metrics; deployment uses VLA)",
             "action",
         )
         axes[row, 3].set_xlabel("horizon step")
-    fig.suptitle("Single-hand retained action examples", fontsize=15)
+    fig.suptitle(f"Action examples | {metric_scope_label(action_dimensions)}\n"
+                 "Normalized raw output; median/worst cases selected using this metric scope", fontsize=13)
     return _save(fig, output_path)
 
 
@@ -496,6 +503,7 @@ def plot_single_hand_diagnostics(
     pairs: Any | None = None,
     min_rank_satisfied: float = 0.8,
     min_low_safe: float = 0.9,
+    action_dimensions: int = 9,
 ) -> tuple[pathlib.Path, ...]:
     """Attempt every dashboard independently so one rendering issue cannot stop training."""
 
@@ -508,12 +516,13 @@ def plot_single_hand_diagnostics(
                 output_path=output_dir / "training_overview.png",
                 min_rank_satisfied=min_rank_satisfied,
                 min_low_safe=min_low_safe,
+                action_dimensions=action_dimensions,
             ),
         ),
         (
             "behavior",
             lambda: plot_single_hand_behavior(
-                result, output_path=output_dir / "single_hand_behavior.png"
+                result, output_path=output_dir / "single_hand_behavior.png", action_dimensions=action_dimensions
             ),
         ),
         (
@@ -522,6 +531,7 @@ def plot_single_hand_diagnostics(
                 history_path,
                 result,
                 output_path=output_dir / "gate_diagnostics.png",
+                action_dimensions=action_dimensions,
             ),
         ),
         (
@@ -530,6 +540,7 @@ def plot_single_hand_diagnostics(
                 result,
                 pairs,
                 output_path=output_dir / "single_hand_action_examples.png",
+                action_dimensions=action_dimensions,
             ),
         ),
     )

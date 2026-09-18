@@ -20,6 +20,7 @@ from train_pi05_frs.utils.bimanual_schema import validate_bimanual_action_dim
 from train_pi05_frs.utils.bimanual_schema import validate_bimanual_objective_metadata
 from train_pi05_frs.utils.bimanual_schema import validate_bimanual_tactile_keys
 from train_pi05_frs.utils.objective_schema import COMPOSITE_GATED_LOSS_MODE
+from train_pi05_frs.utils.objective_schema import validate_uniform_objective
 from train_pi05_frs.utils.objective_schema import composite_gated_objective_metadata
 from train_pi05_frs.utils.objective_schema import LEARNED_RESIDUAL_GATED_LOSS_MODE
 from train_pi05_frs.utils.objective_schema import learned_residual_gated_objective_metadata
@@ -128,6 +129,11 @@ def _validate_resume_loss_objective(
     *,
     loss_mode: LossMode,
     action_dim: int,
+    composite_fm_target: str = "gated",
+    composite_decode_target: str = "gated",
+    loss_action_dim: int | None = None,
+    supervision_mode: str | None = None,
+    aux_decode_weight: float | None = None,
     oracle_safe_mse_threshold: float | None = None,
     oracle_repair_mse_threshold: float | None = None,
     residual_bound: float | None = None,
@@ -138,7 +144,12 @@ def _validate_resume_loss_objective(
         extra = checkpoint_metadata.get("extra_metadata")
         if not isinstance(extra, Mapping):
             raise ValueError("resume checkpoint is missing composite objective metadata")
-        validate_composite_gated_objective_metadata(extra)
+        validate_composite_gated_objective_metadata(
+            extra, fm_target=composite_fm_target, decode_target=composite_decode_target,
+            loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
+        )
+        if aux_decode_weight is not None and extra.get("aux_decode_weight") != aux_decode_weight:
+            raise ValueError("resume checkpoint aux_decode_weight differs from the training objective")
         return
     if loss_mode == LEARNED_RESIDUAL_GATED_LOSS_MODE:
         extra = checkpoint_metadata.get("extra_metadata")
@@ -388,6 +399,11 @@ def train_decoder(
     tactile_window_divisor: int,
     history_stride: int,
     loss_mode: LossMode,
+    composite_fm_target: str = "gated",
+    composite_decode_target: str = "gated",
+    loss_action_dim: int | None = None,
+    supervision_mode: str | None = None,
+    save_training_raw: bool = False,
     gate_tau: float,
     gate_temperature: float,
     gate_lambda: float,
@@ -488,6 +504,7 @@ def train_decoder(
     from train_pi05_frs.utils.history_plot import plot_training_history
     from train_pi05_frs.utils.bimanual_visualize import plot_bimanual_diagnostics
     from train_pi05_frs.utils.single_hand_visualize import plot_single_hand_diagnostics
+    from train_pi05_frs.utils.single_hand_dimension_reports import plot_single_hand_dimension_reports, write_dimension_history
     from train_pi05_frs.utils.bimanual_metrics import (
         flatten_bimanual_quadrant_metrics,
     )
@@ -698,6 +715,25 @@ def train_decoder(
             f"'{LEARNED_RESIDUAL_GATED_LOSS_MODE}', or '{BIMANUAL_LOSS_MODE}', "
             f"got {loss_mode!r}."
         )
+    validate_uniform_objective(
+        loss_action_dim, supervision_mode, low_gate_safety_weight=low_gate_safety_weight,
+        rank_weight=rank_weight, repair_weight=repair_weight,
+    )
+    if loss_action_dim is not None:
+        if loss_mode != COMPOSITE_GATED_LOSS_MODE:
+            raise ValueError("uniform supervision requires composite_gated")
+        composite_gated_objective_metadata(
+            fm_target=composite_fm_target, decode_target=composite_decode_target,
+            loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
+        )
+    if composite_fm_target not in ("gated", "gt"):
+        raise ValueError(f"unsupported composite FM target: {composite_fm_target!r}")
+    if composite_fm_target != "gated" and loss_mode != COMPOSITE_GATED_LOSS_MODE:
+        raise ValueError("composite_fm_target=gt requires composite_gated")
+    if composite_decode_target not in ("gated", "gt"):
+        raise ValueError(f"unsupported composite decode target: {composite_decode_target!r}")
+    if composite_decode_target == "gt" and composite_fm_target != "gt":
+        raise ValueError("composite_decode_target=gt requires composite_fm_target=gt")
     eval_target = "predicted" if loss_mode == "predicted" else "gt"
     if not 0.0 <= gate_tau <= 1.0:
         raise ValueError(f"gate_tau must be in [0, 1], got {gate_tau}.")
@@ -800,6 +836,10 @@ def train_decoder(
             resume_metadata,
             loss_mode=loss_mode,
             action_dim=int(pairs.manifest["action_dim"]),
+            composite_fm_target=composite_fm_target,
+            composite_decode_target=composite_decode_target,
+            loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
+            aux_decode_weight=aux_decode_weight,
             oracle_safe_mse_threshold=oracle_safe_mse_threshold,
             oracle_repair_mse_threshold=oracle_repair_mse_threshold,
             residual_bound=residual_bound,
@@ -986,13 +1026,16 @@ def train_decoder(
         )
     elif loss_mode == COMPOSITE_GATED_LOSS_MODE:
         print(
-            "loss_mode=composite_gated scalar three-region composite FM "
+            "loss_mode=composite_gated " +
+            (f"uniform_dimensions={loss_action_dim} supervision={supervision_mode} "
+             if loss_action_dim is not None else
+             f"fm_target={composite_fm_target} decode_target={composite_decode_target} ") +
             f"tau={gate_tau:g} T={gate_temperature:g} "
             f"aux={aux_decode_weight:g} decode_steps={aux_decode_steps} "
             f"decode_solver={aux_decode_solver} low_safety={low_gate_safety_weight:g} "
             f"rank={rank_weight:g} repair={repair_weight:g} "
             f"gate_regions=[{low_gate_threshold:g},{high_gate_threshold:g}] "
-            "(one mixed GT/VLA endpoint; primary eval=gt)"
+            "(primary eval=gt)"
         )
     elif loss_mode == LEARNED_RESIDUAL_GATED_LOSS_MODE:
         print(
@@ -1022,7 +1065,8 @@ def train_decoder(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     history_path = output_dir / "history.csv"
-    plot_path = output_dir / "training_curves.png"
+    metric_scope = "arm9" if loss_action_dim == 9 else "all10"
+    plot_path = (output_dir / f"metrics_{metric_scope}" if loss_mode == COMPOSITE_GATED_LOSS_MODE else output_dir) / "training_curves.png"
     def _best_key(metrics: Mapping[str, Any]) -> tuple[float, ...]:
         return checkpoint_selection_key(
             metrics,
@@ -1063,7 +1107,14 @@ def train_decoder(
         if not write_plots:
             return
         try:
-            written = plot_training_history(history_path, output_path=plot_path)
+            plot_history_path = history_path
+            plot_kwargs = {}
+            if loss_mode == COMPOSITE_GATED_LOSS_MODE:
+                plot_history_path = plot_path.with_name("history.csv")
+                write_dimension_history(history_path, plot_history_path, None, loss_action_dim or 10)
+                from train_pi05_frs.utils.ablation_analysis import metric_scope_label
+                plot_kwargs = {"metric_label": metric_scope_label(loss_action_dim or 10)}
+            written = plot_training_history(plot_history_path, output_path=plot_path, **plot_kwargs)
         except Exception as exc:
             print(f"warning: could not refresh training plot: {exc}", flush=True)
             return
@@ -1202,6 +1253,9 @@ def train_decoder(
                         state=jnp.asarray(state_np),
                         state_dropout_rate=state_dropout_rate,
                         loss_mode=loss_mode,
+                        composite_fm_target=composite_fm_target,
+                        composite_decode_target=composite_decode_target,
+                        loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
                         gate_lambda=gate_lambda,
                         aux_decode_weight=aux_decode_weight,
                         aux_decode_steps=aux_decode_steps,
@@ -1217,6 +1271,23 @@ def train_decoder(
                         **v3_train_kwargs,
                     )
                     losses.append(float(jax.device_get(loss)))
+                    if save_training_raw:
+                        with (output_dir / "training_batches.jsonl").open(
+                            "a", encoding="utf-8"
+                        ) as raw_file:
+                            raw_file.write(json.dumps({
+                                "epoch": epoch,
+                                "batch": len(losses) - 1,
+                                "cache_indices": np.asarray(indices).tolist(),
+                                "source_indices": np.asarray(batch_source_indices).tolist(),
+                                "step_key": np.asarray(jax.random.key_data(step_key)).tolist(),
+                                "gate_weights": np.asarray(gate_w).tolist(),
+                                "loss_total": losses[-1],
+                                "weighted_components": {
+                                    name: float(jax.device_get(value))
+                                    for name, value in batch_components.items()
+                                },
+                            }, allow_nan=False) + "\n")
                     for name, value in batch_components.items():
                         component_values[name].append(float(jax.device_get(value)))
                     weights.append(batch_n)
@@ -1310,7 +1381,15 @@ def train_decoder(
                 ):
                     checkpoint_extra.pop("gate_lambda")
                 if loss_mode == COMPOSITE_GATED_LOSS_MODE:
-                    checkpoint_extra.update(composite_gated_objective_metadata())
+                    if loss_action_dim is None:
+                        checkpoint_extra["composite_fm_target"] = composite_fm_target
+                        checkpoint_extra["composite_decode_target"] = composite_decode_target
+                    checkpoint_extra.update(
+                        composite_gated_objective_metadata(
+                            fm_target=composite_fm_target, decode_target=composite_decode_target,
+                            loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
+                        )
+                    )
                 if loss_mode == LEARNED_RESIDUAL_GATED_LOSS_MODE:
                     checkpoint_extra.update(
                         learned_residual_gated_objective_metadata(
@@ -1344,6 +1423,8 @@ def train_decoder(
                         solver=aux_decode_solver,
                         target=eval_target,
                         loss_mode=loss_mode,
+                        composite_fm_target=composite_fm_target,
+                        loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
                         gate_tau=(
                             gate_tau
                             if loss_mode in ALL_GATED_LOSS_MODES
@@ -1641,7 +1722,17 @@ def train_decoder(
                         and write_plots
                     ):
                         try:
-                            single_hand_plots = plot_single_hand_diagnostics(
+                            plotter = plot_single_hand_diagnostics
+                            dimension_kwargs = {}
+                            if loss_mode == COMPOSITE_GATED_LOSS_MODE:
+                                plotter = plot_single_hand_dimension_reports
+                                dimension_kwargs = {
+                                    "loss_action_dim": loss_action_dim,
+                                    "low_safety_margin": low_gate_safety_margin,
+                                    "low_regression_margin": low_gate_regression_margin,
+                                    "rank_margin": rank_margin, "repair_margin": repair_margin,
+                                }
+                            single_hand_plots = plotter(
                                 history_path,
                                 validation,
                                 output_dir=output_dir,
@@ -1650,6 +1741,7 @@ def train_decoder(
                                     best_min_high_gate_rank_satisfied_frac
                                 ),
                                 min_low_safe=1.0 - best_max_low_gate_unsafe_frac,
+                                **dimension_kwargs,
                             )
                         except Exception as exc:
                             print(
@@ -1800,6 +1892,9 @@ def build_parser() -> argparse.ArgumentParser:
             "All modes always log both val_mse_gt and val_mse_pred."
         ),
     )
+    parser.add_argument("--composite-fm-target", choices=("gated", "gt"), default="gated")
+    parser.add_argument("--composite-decode-target", choices=("gated", "gt"), default="gated")
+    parser.add_argument("--save-training-raw", action="store_true")
     parser.add_argument(
         "--gate-tau",
         type=float,
@@ -1942,18 +2037,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    import sys
-
-    argv_list = list(sys.argv[1:] if argv is None else argv)
-    if any(value == "--shared-config" or value.startswith("--shared-config=") for value in argv_list):
-        shared = argparse.ArgumentParser(add_help=False)
-        shared.add_argument("--shared-config", type=pathlib.Path, required=True)
-        selected, remaining = shared.parse_known_args(argv_list)
-        from train_pi05_frs.tools.train_shared_frs import main as train_shared_main
-
-        train_shared_main(["--config", str(selected.shared_config), *remaining])
-        return
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    parser.add_argument("--loss-action-dim", type=int, choices=(9, 10))
+    parser.add_argument("--supervision-mode", choices=("tactile_adaptive", "gt"))
+    args = parser.parse_args(argv)
     train_decoder(
         cache_dir=args.cache_dir,
         tactile_encoder_dir=args.tactile_encoder_dir,
@@ -1963,6 +2050,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         tactile_window_divisor=args.tactile_window_divisor,
         history_stride=args.history_stride,
         loss_mode=args.loss_mode,
+        composite_fm_target=args.composite_fm_target,
+        composite_decode_target=args.composite_decode_target,
+        loss_action_dim=args.loss_action_dim, supervision_mode=args.supervision_mode,
+        save_training_raw=args.save_training_raw,
         gate_tau=args.gate_tau,
         gate_temperature=args.gate_temperature,
         gate_lambda=(

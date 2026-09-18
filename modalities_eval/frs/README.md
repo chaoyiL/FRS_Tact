@@ -1,5 +1,47 @@
 # FRS modality intervention evaluation
 
+For Pi0.5 right-arm two-face `composite_gated` flow checkpoints, use
+`python -m modalities_eval.frs.pi05_loglike_evaluate`. This entrypoint reads
+the original Hugging Face v2.1 parquet dataset, reconstructs the checkpoint's
+training record digest and validation split, and uses its original quantile
+normalization asset and frozen tactile encoder. Example:
+
+```bash
+XLA_PYTHON_CLIENT_PREALLOCATE=false .venv/bin/python -m modalities_eval.frs.pi05_loglike_evaluate \
+  --checkpoint-dir checkpoints/frs/pi05_frs_insert_01_right_two_face_arm9_epoch10 \
+  --dataset-root data/frs_eval/insert_01 \
+  --encoder-dir checkpoints/encoder/encoder_ckpt_0824 \
+  --norm-stats checkpoints/model/pi05_task3_0830_1w/assets/insert_0102_train90/norm_stats.json \
+  --output-dir eval_outputs/frs_loglike/insert01_arm9_epoch10_fireflow80_hutch4_n100 \
+  --max-samples 100 --num-steps 80 --hutchinson-samples 4 --batch-size 4
+```
+
+The local download records (`download_manifest.json` for FRS and
+`download_source.json` for the dataset) retain the pinned Hugging Face revisions.
+The sole plot is `contribution.png`: each modality's total-contribution curve
+and overall/positive-only/negative-only mean bars share one row. No separate
+log-likelihood or component plots are written. CSV/JSON retain all raw metrics.
+Use `--samples-file <previous-output>/prepared_samples.npz` to reuse the same
+encoded observations for integration/probe stability checks. Prepared samples
+contain GT actions, state and tactile embeddings, without VLA predictions or
+cached reverse latents. Checkpoint file checksums are verified before the
+deployment inference loader restores the decoder; optimizer pickle trees are
+not needed for inference.
+
+This measures the full 50×10 decoder density under an assumed Gaussian base,
+before deployment replaces the gripper with the VLA output. It is neither an
+arm9 marginal density nor full-pipeline likelihood. Tactile/state tokens are
+ablated; vision/language remain N/A. Record identity is checked, but byte/content
+equivalence between the HF v2.1 images and training's converted v3.0 videos is
+not established. `learned_residual_gate` checkpoints are rejected.
+
+For the separate **logp-style** evaluator, see [LIKELIHOOD.md](LIKELIHOOD.md).
+`python -m modalities_eval.frs.loglike_evaluate` inverts GT actions through FRS
+and evaluates a standalone CNF with an explicitly assumed Gaussian base. It
+supports tactile/state null-token ablations and reports vision/language as N/A,
+not as measurements of the full VLA -> reverse -> FRS pipeline's contribution.
+The MSE evaluator documented below remains a separate, unchanged metric.
+
 Run the modality evaluation against a trained FRS checkpoint with gated-training provenance:
 
 ```bash

@@ -1,0 +1,228 @@
+# Unified parameter inventory for every executable script under modalities_eval.
+#
+# YAML merge anchors keep shared parameters in one place.  After loading this
+# file with yaml.safe_load(), every item under `scripts` is already a complete,
+# flat mapping whose keys match that entrypoint's argparse destinations.  The
+# existing scripts remain CLI-driven; this file is their centralized parameter
+# source/inventory.  A null value means the caller must provide it or the script
+# computes the value itself.
+# Paths are interpreted relative to the repository root unless absolute.
+
+schema_version: 1
+
+entrypoints:
+  action_error_evaluate: modalities_eval.action_error_evaluate
+  action_reverse_tsne: modalities_eval.action_reverse_tsne
+  loglike_evaluate: modalities_eval.loglike_evaluate
+  plot_loglike_modalities: modalities_eval.plot_loglike_modalities
+  verify_reverse_logp: modalities_eval.verify_reverse_logp
+  k_trace_sweep: modalities_eval.test.k_trace_sweep
+  eps_trace_sweep: modalities_eval.test.eps_trace_sweep
+  frs_evaluate: modalities_eval.frs.evaluate
+  frs_loglike_evaluate: modalities_eval.frs.loglike_evaluate
+  frs_pi05_loglike_evaluate: modalities_eval.frs.pi05_loglike_evaluate
+  deco_evaluate: modalities_eval.deco.evaluate
+
+choices:
+  modalities: &all_modalities
+    - vision
+    - tactile
+    - state
+    - language_prompt
+  ode_solvers:
+    - euler
+    - fireflow
+  dataset_normalization_sources:
+    - checkpoint
+    - dataset
+
+shared:
+  # Shared by all SmolVLA/JAX evaluation scripts.
+  smolvla_data: &smolvla_data
+    checkpoint_dir: /home/typhon/models/tactile_test_05_1.5w
+    dataset_repo_id: chaoyi/tactile_test_03
+    dataset_root: null
+    dataset_revision: null
+    action_key: null
+    # JSON object encoded as a string when passed to the existing CLI.
+    rename_map: null
+    normalization_source: dataset
+    allow_download: false
+
+  episode: &episode
+    episode_index: 0
+
+  frame: &frame
+    frame: 0
+
+  frame_curve_1000: &frame_curve_1000
+    max_frames: 1000
+    sample_interval: null
+
+  frame_limit_2000: &frame_limit_2000
+    max_frames: 2000
+
+  random_seed: &random_seed
+    seed: 0
+
+  integration_10: &integration_10
+    num_steps: 10
+
+  integration_120: &integration_120
+    num_steps: 120
+
+  single_ablation: &single_ablation
+    remove_modality: vision
+
+  hutchinson: &hutchinson
+    hutchinson_samples: 1
+    hutchinson_seed: 0
+
+  fireflow: &fireflow
+    ode_solver: fireflow
+
+  likelihood_batching: &likelihood_batching
+    eval_batch_size: 4
+
+  validation_split: &validation_split
+    split: val
+
+  bootstrap: &bootstrap
+    bootstrap_samples: 1000
+    bootstrap_seed: 0
+
+  # Shared FRS/DECO conditional-logp integration and sample-selection settings.
+  conditional_likelihood: &conditional_likelihood
+    <<: [*validation_split, *hutchinson, *fireflow, *bootstrap]
+    modalities: *all_modalities
+    strict_modalities: false
+    batch_size: 4
+    max_samples: 100
+    sample_stride: 1
+    episode_index: null
+    source_name: null
+    episode_start_frame: 0
+    episode_frame_stride: 10
+    num_steps: 80
+    hutchinson_samples: 4
+
+scripts:
+  action_error_evaluate:
+    <<: [*smolvla_data, *episode, *frame, *frame_curve_1000, *random_seed, *integration_10, *single_ablation]
+    output_dir: eval_outputs/action_error
+
+  action_reverse_tsne:
+    <<: [*smolvla_data, *episode, *random_seed, *integration_120]
+    # Explicit frames take precedence over num_frames.
+    frames: null
+    num_frames: 100
+    max_frames: null
+    batch_size: 4
+    perplexity: null
+    # null means fall back to seed.
+    tsne_seed: null
+    standardize: false
+    annotate: false
+    output_dir: eval_outputs/action_reverse_tsne
+
+  loglike_evaluate:
+    <<: [*smolvla_data, *episode, *frame, *frame_curve_1000, *hutchinson, *likelihood_batching, *integration_120, *single_ablation]
+    ode_solver: euler
+    output_dir: eval_outputs/loglike
+
+  plot_loglike_modalities:
+    <<: [*smolvla_data, *episode, *frame, *frame_curve_1000, *hutchinson, *fireflow, *likelihood_batching]
+    sample_interval: 10
+    single_frame: false
+    num_steps: 50
+    # This script historically excludes tactile from its default list.
+    modalities:
+      - vision
+      - state
+      - language_prompt
+    output_dir: eval_outputs/loglike
+    y_field: contribution
+    # null lets the script derive the filename from episode/modalities/y_field.
+    output_path: null
+
+  verify_reverse_logp:
+    <<: [*smolvla_data, *episode, *frame, *hutchinson, *fireflow]
+    steps: [10, 20, 50, 100]
+    output: null
+
+  k_trace_sweep:
+    <<: [*smolvla_data, *episode, *frame, *frame_limit_2000, *hutchinson, *fireflow]
+    k_values: [10, 20, 30, 40, 50]
+    keep_jax_cache_between_k: false
+    output_path: eval_outputs/loglike/k_trace_sweep/log_likelihood_vs_k.png
+
+  eps_trace_sweep:
+    <<: [*smolvla_data, *episode, *frame, *frame_limit_2000, *integration_10]
+    time: 0.0
+    eps_values: [1.0e-1, 3.0e-2, 1.0e-2, 3.0e-3, 1.0e-3, 3.0e-4, 1.0e-4]
+    output_csv: null
+    integration_output_csv: null
+
+  frs_evaluate:
+    <<: [*validation_split, *bootstrap]
+    # Training YAML consumed by modalities_eval.frs.evaluate --config.
+    config: null
+    checkpoint_dir: null
+    output_dir: eval_outputs/frs_modalities
+    batch_size: 64
+    # null means use the decoder value from the training configuration.
+    num_steps: null
+    solver: euler
+    interventions:
+      - baseline_fixed
+      - baseline_recomputed
+      - current_only
+      - drop_sensor_0
+      - drop_sensor_1
+      - drop_sensor_2
+      - drop_sensor_3
+    allow_unverified_provenance: false
+
+  frs_loglike_evaluate:
+    <<: *conditional_likelihood
+    # Standalone FRS CNF under an assumed Gaussian base, NOT full-pipeline logp.
+    # Both paths are required; config refers to the original training YAML.
+    config: null
+    checkpoint_dir: null
+    output_dir: eval_outputs/frs_loglike
+    # 0 evaluates every matching cached record; otherwise use a uniform cap.
+    check_roundtrip: true
+    allow_unverified_provenance: false
+
+  frs_pi05_loglike_evaluate:
+    # Pi0.5 composite_gated two-face decoder; original v2.1 parquet observations.
+    checkpoint_dir: checkpoints/frs/pi05_frs_insert_01_right_two_face_arm9_epoch10
+    dataset_root: data/frs_eval/insert_01
+    encoder_dir: checkpoints/encoder/encoder_ckpt_0824
+    norm_stats: checkpoints/model/pi05_task3_0830_1w/assets/insert_0102_train90/norm_stats.json
+    output_dir: eval_outputs/frs_loglike/insert01_arm9_epoch10_fireflow80_hutch4_n100
+    samples_file: null
+    prepare_only: false
+    max_samples: 100
+    episode_index: null
+    batch_size: 4
+    encode_batch_size: 32
+    num_steps: 80
+    hutchinson_samples: 4
+    hutchinson_seed: 0
+    ode_solver: fireflow
+    bootstrap_samples: 1000
+
+  deco_evaluate:
+    <<: *conditional_likelihood
+    checkpoint: checkpoints/deco_eval/insert_stage2/deco_stage2_best.pt
+    dataset_source: data/deco_eval/insert_02
+    sample_start: 0
+    # Set episode_index for a plot_loglike_modalities-style temporal curve.
+    device: cuda
+    output_dir: eval_outputs/deco_modalities/insert02_fireflow80_hutch4_n100
+    # This checkpoint records insert_01_02; insert_02 is an intentional
+    # training-source subset evaluation with the checkpoint's saved statistics.
+    allow_dataset_mismatch: true
+    # DECO uses more resamples than the shared reporting default.
+    bootstrap_samples: 2000

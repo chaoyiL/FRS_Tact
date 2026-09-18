@@ -3,6 +3,7 @@ from __future__ import annotations
 import pathlib
 
 import numpy as np
+import pytest
 
 from utils.cache import (
     CACHE_VERSION,
@@ -99,3 +100,18 @@ def test_multi_cache_source_balanced_batches_oversample_small_sources(
         assert np.bincount(sources, minlength=2).tolist() == [2, 2]
         all_sources.extend(sources.tolist())
     assert np.bincount(all_sources, minlength=2).tolist() == [4, 4]
+
+
+def test_explicit_cache_selection_is_ordered_and_split_checked(tmp_path):
+    first, second = tmp_path / "a", tmp_path / "b"
+    _write_cache(first, offset=0)
+    _write_cache(second, offset=1000)
+    pairs = MultiCachedPairs([first, second], source_names=["a", "b"])
+    batches = list(pairs.batches("train", batch_size=1, shuffle=False, seed=0, cache_indices=[4, 0]))
+    assert [int(batch[0][0]) for batch in batches] == [4, 0]
+    np.testing.assert_array_equal(batches[0][3][0], 1201)
+    for selection in ([2], [0, 0], [999]):
+        with pytest.raises(ValueError, match="cache_indices"):
+            list(pairs.batches("train", batch_size=2, shuffle=False, seed=0, cache_indices=selection))
+    with pytest.raises(ValueError, match="source_balanced"):
+        list(pairs.batches("train", batch_size=2, shuffle=False, seed=0, cache_indices=[0], source_balanced=True))

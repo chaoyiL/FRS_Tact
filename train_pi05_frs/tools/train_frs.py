@@ -33,7 +33,7 @@ from train_pi05_frs.utils.objective_schema import LEARNED_RESIDUAL_GATED_LOSS_MO
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = TRAIN_ROOT.parent
-DEFAULT_CONFIG = TRAIN_ROOT / "configs" / "train_pi05_frs.yaml"
+DEFAULT_CONFIG = TRAIN_ROOT / "configs" / "train_pi05_frs_bimanual_gated.yaml"
 train_decoder: Any = None
 
 LEROBOT_V3_DEFAULT_FEATURES = {
@@ -130,6 +130,11 @@ TRAINING_KEYS = {
     "tactile_window_divisor",
     "history_stride",
     "loss_mode",
+    "composite_fm_target",
+    "composite_decode_target",
+    "loss_action_dim",
+    "supervision_mode",
+    "save_training_raw",
     "gate_tau",
     "gate_temperature",
     "gate_lambda",
@@ -911,6 +916,28 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
         _reject_unknown_keys(section, allowed, prefix=prefix)
 
     loss_mode = training.get("loss_mode", "gated")
+    from train_pi05_frs.utils.objective_schema import validate_uniform_objective
+    validate_uniform_objective(
+        training.get("loss_action_dim"), training.get("supervision_mode"),
+        **{key: training.get(key, 0.0) for key in
+           ("low_gate_safety_weight", "rank_weight", "repair_weight")},
+    )
+    if training.get("loss_action_dim") is not None:
+        if loss_mode != COMPOSITE_GATED_LOSS_MODE:
+            raise ValueError("uniform supervision requires composite_gated")
+        if any(key in training for key in ("composite_fm_target", "composite_decode_target")):
+            raise ValueError("use supervision_mode only; independent FM/decode switches are forbidden")
+    fm_target = training.get("composite_fm_target", "gated")
+    if fm_target not in ("gated", "gt"):
+        raise ValueError("config.frs_training.composite_fm_target must be gated or gt")
+    if fm_target != "gated" and loss_mode != COMPOSITE_GATED_LOSS_MODE:
+        raise ValueError("composite_fm_target=gt requires composite_gated")
+    decode_target = training.get("composite_decode_target", "gated")
+    if decode_target not in ("gated", "gt"):
+        raise ValueError("config.frs_training.composite_decode_target must be gated or gt")
+    if decode_target == "gt" and fm_target != "gt":
+        raise ValueError("composite_decode_target=gt requires composite_fm_target=gt")
+    _boolean(training, "save_training_raw", prefix="frs_training.", default=False)
     if loss_mode not in (
         "gt",
         "predicted",
@@ -1418,6 +1445,11 @@ def train_from_config(config: Mapping[str, Any]) -> None:
         tactile_window_divisor=_positive_int(training, "tactile_window_divisor", 1),
         history_stride=_positive_int(training, "history_stride", 3),
         loss_mode=str(training.get("loss_mode", "gated")),
+        composite_fm_target=str(training.get("composite_fm_target", "gated")),
+        composite_decode_target=str(training.get("composite_decode_target", "gated")),
+        loss_action_dim=training.get("loss_action_dim"),
+        supervision_mode=training.get("supervision_mode"),
+        save_training_raw=_boolean(training, "save_training_raw", prefix="frs_training.", default=False),
         gate_tau=float(training.get("gate_tau", 0.5)),
         gate_temperature=float(training.get("gate_temperature", 0.1)),
         gate_lambda=(

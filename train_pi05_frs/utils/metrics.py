@@ -438,6 +438,9 @@ def _evaluate_split_legacy(
     rank_margin: float = 0.0,
     repair_margin: float = 0.0,
     track_composite: bool = False,
+    composite_fm_target: str = "gated",
+    loss_action_dim: int | None = None,
+    supervision_mode: str | None = None,
     track_learned_residual: bool = False,
     oracle_safe_mse_threshold: float = 0.01,
     oracle_repair_mse_threshold: float = 0.03,
@@ -448,6 +451,7 @@ def _evaluate_split_legacy(
     if target not in ("gt", "predicted"):
         raise ValueError(f"target must be 'gt' or 'predicted', got {target!r}.")
 
+    action_kwargs = {} if loss_action_dim is None else {"action_dimensions": loss_action_dim}
     cache_indices: list[np.ndarray] = []
     flow_gt_parts: list[np.ndarray] = []
     flow_pred_parts: list[np.ndarray] = []
@@ -508,13 +512,14 @@ def _evaluate_split_legacy(
             )
         else:
             flow_gt = flow_matching_loss_per_sample(
-                model, x_base, gt_action, t, tactile_seq, state=state
+                model, x_base, gt_action, t, tactile_seq, state=state, **action_kwargs
             )
             flow_pred = flow_matching_loss_per_sample(
-                model, x_base, predicted_action, t, tactile_seq, state=state
+                model, x_base, predicted_action, t, tactile_seq, state=state, **action_kwargs
             )
             prediction = decode_actions(
-                model, x_base, tactile_seq, num_steps=num_steps, solver=solver, state=state
+                model, x_base, tactile_seq, num_steps=num_steps, solver=solver, state=state,
+                **action_kwargs,
             )
         endpoint_width = (
             9
@@ -522,6 +527,8 @@ def _evaluate_split_legacy(
             and prediction.shape[-1] == 10
             else prediction.shape[-1]
         )
+        if loss_action_dim is not None:
+            endpoint_width = loss_action_dim
         endpoint_prediction = prediction[..., :endpoint_width]
         endpoint_gt = gt_action[..., :endpoint_width]
         endpoint_vla = predicted_action[..., :endpoint_width]
@@ -558,8 +565,11 @@ def _evaluate_split_legacy(
                     jnp.asarray(gate_w),
                     low_gate_threshold=low_gate_threshold,
                     high_gate_threshold=high_gate_threshold,
-                    steered_action_dim=(9 if gt_action.shape[-1] == 10 else None),
+                    steered_action_dim=(loss_action_dim if loss_action_dim is not None
+                                         else (9 if gt_action.shape[-1] == 10 else None)),
                 )
+                if supervision_mode == "gt" or composite_fm_target == "gt":
+                    composite_target = gt_action
                 composite_flow = flow_matching_loss_per_sample(
                     model,
                     x_base,
@@ -567,6 +577,7 @@ def _evaluate_split_legacy(
                     t,
                     tactile_seq,
                     state=state,
+                    **action_kwargs,
                 )
                 composite_parts.append(
                     np.asarray(jax.device_get(composite_flow), dtype=np.float32)
@@ -771,6 +782,9 @@ def evaluate_split(
     rank_margin: float = 0.0,
     repair_margin: float = 0.0,
     loss_mode: str | None = None,
+    composite_fm_target: str = "gated",
+    loss_action_dim: int | None = None,
+    supervision_mode: str | None = None,
     rank_low_gate_threshold: float | None = None,
     rank_high_gate_threshold: float | None = None,
     oracle_safe_mse_threshold: float = 0.01,
@@ -784,6 +798,10 @@ def evaluate_split(
     Bimanual endpoint metrics and composite FM are restricted to the first 20
     physical action dimensions; retained action arrays keep model width.
     """
+    from train_pi05_frs.utils.objective_schema import validate_uniform_objective
+    validate_uniform_objective(loss_action_dim, supervision_mode)
+    if loss_action_dim is not None and loss_mode != "composite_gated":
+        raise ValueError("uniform evaluation requires composite_gated")
     if loss_mode != BIMANUAL_LOSS_MODE:
         return _evaluate_split_legacy(
             model,
@@ -803,6 +821,8 @@ def evaluate_split(
             rank_margin=rank_margin,
             repair_margin=repair_margin,
             track_composite=(loss_mode == COMPOSITE_GATED_LOSS_MODE),
+            composite_fm_target=composite_fm_target,
+            loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
             track_learned_residual=(loss_mode == "learned_residual_gated"),
             oracle_safe_mse_threshold=oracle_safe_mse_threshold,
             oracle_repair_mse_threshold=oracle_repair_mse_threshold,

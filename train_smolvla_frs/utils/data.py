@@ -727,6 +727,15 @@ class CachedTactileEmbeddingBatches:
         # Gating consumes the current tokens with NumPy before the single upload.
         return output
 
+    def episode_frame_indices(self, cache_indices: Sequence[int]) -> np.ndarray:
+        """Return real episode-relative frame numbers for selected cache records."""
+        sources, current, episodes = self._source_episode_frames(cache_indices)
+        starts = np.asarray([
+            self._episode_starts[int(source)][int(episode)]
+            for source, episode in zip(sources, episodes, strict=True)
+        ])
+        return current - starts
+
     def _samples_for_cache_indices(
         self, cache_indices: Sequence[int] | np.ndarray
     ) -> list[tuple[int, int, int]]:
@@ -888,7 +897,9 @@ class CachedTactileEmbeddingBatches:
         shuffle: bool,
         seed: int,
         source_balanced: bool = False,
+        cache_indices: Sequence[int] | None = None,
     ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Array]]:
+        selection = {} if cache_indices is None else {"cache_indices": cache_indices}
         if not self.return_raw_images:
             for indices, x_base, predicted, gt_action, state in self.pairs.batches(
                 split,
@@ -896,6 +907,7 @@ class CachedTactileEmbeddingBatches:
                 shuffle=shuffle,
                 seed=seed,
                 source_balanced=source_balanced,
+                **selection,
             ):
                 yield indices, x_base, predicted, gt_action, state, self.encode_cache_indices(indices)
             return
@@ -907,6 +919,7 @@ class CachedTactileEmbeddingBatches:
                 shuffle=shuffle,
                 seed=seed,
                 source_balanced=source_balanced,
+                **selection,
             )
         )
         if not pair_batches:

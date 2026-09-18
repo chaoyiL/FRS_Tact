@@ -106,7 +106,7 @@ def _write_fixture(
         }
         columns[CAMERA_NAMES[0]] = [{"bytes": _jpeg_bytes(camera0_color)}] * 3
         columns[CAMERA_NAMES[1]] = [{"bytes": _jpeg_bytes((16, 32, 64))}] * 3
-        for name, color in zip(TACTILE_NAMES, tactile_colors):
+        for name, color in zip(TACTILE_NAMES, tactile_colors, strict=True):
             columns[name] = [{"bytes": _jpeg_bytes(color)}] * 3
         path = root / "data" / "chunk-000" / f"episode_{episode_index:06d}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,6 +163,55 @@ def test_stage2_dataset_returns_four_tactile_images_in_stable_order(tmp_path: Pa
     assert torch.equal(dominant_channels, torch.tensor([0, 1, 2, 0]))
 
 
+def test_checkpoint_stats_override_and_sample_metadata(tmp_path: Path) -> None:
+    _write_fixture(tmp_path)
+    stats = {
+        "observation_mean": np.zeros(20, dtype=np.float32),
+        "observation_std": np.ones(20, dtype=np.float32),
+        "action_mean": np.zeros(20, dtype=np.float32),
+        "action_std": np.ones(20, dtype=np.float32),
+    }
+    train, _ = build_lerobot_vision_datasets(
+        tmp_path,
+        action_chunk_size=2,
+        validation_ratio=0.5,
+        split_seed=0,
+        include_tactile=True,
+        stats_override=stats,
+    )
+    assert torch.equal(train[0]["observation"], torch.zeros(20))
+    assert torch.equal(train[0]["action"], torch.tensor([[1.0] * 20, [2.0] * 20]))
+    assert train.sample_metadata(0) == {
+        "dataset_position": 0,
+        "source": tmp_path.name,
+        "episode_index": train.episode_ids[0],
+        "global_episode_index": train.episode_ids[0],
+        "frame_index": 0,
+        "valid_action_count": 2,
+        "full_action_horizon": True,
+    }
+    assert train.sample_metadata(1)["full_action_horizon"] is False
+
+
+def test_checkpoint_stats_override_rejects_nonpositive_std(tmp_path: Path) -> None:
+    _write_fixture(tmp_path)
+    stats = {
+        "observation_mean": np.zeros(20, dtype=np.float32),
+        "observation_std": np.ones(20, dtype=np.float32),
+        "action_mean": np.zeros(20, dtype=np.float32),
+        "action_std": np.zeros(20, dtype=np.float32),
+    }
+    with pytest.raises(ValueError, match="action_std.*strictly positive"):
+        build_lerobot_vision_datasets(
+            tmp_path,
+            action_chunk_size=2,
+            validation_ratio=0.5,
+            split_seed=0,
+            include_tactile=True,
+            stats_override=stats,
+        )
+
+
 def test_single_right_arm_manifest_is_explicit_and_builds_7x10_dataset(
     tmp_path: Path,
 ) -> None:
@@ -209,6 +258,29 @@ def test_single_right_arm_manifest_is_explicit_and_builds_7x10_dataset(
     assert train.metadata["action_columns"] == list(
         SINGLE_RIGHT_ARM_7X10.action_columns
     )
+
+
+def test_single_right_arm_root_accepts_explicit_profile_override(tmp_path: Path) -> None:
+    _write_fixture(
+        tmp_path,
+        state_dim=7,
+        action_dim=10,
+        episode_tasks=["pick tube"],
+    )
+
+    train, val = build_lerobot_vision_datasets(
+        tmp_path,
+        action_chunk_size=2,
+        validation_ratio=0.5,
+        split_seed=0,
+        include_tactile=True,
+        state_action_profile=SINGLE_RIGHT_ARM_PROFILE,
+    )
+
+    assert train.metadata["state_action_profile"] == SINGLE_RIGHT_ARM_PROFILE
+    assert val.metadata == train.metadata
+    assert train[0]["observation"].shape == (7,)
+    assert train[0]["action"].shape == (2, 10)
 
 
 def test_single_right_arm_multiroot_accepts_standard_string_episode_tasks(

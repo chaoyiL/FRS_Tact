@@ -159,6 +159,7 @@ def plot_training_history(
     history_path: pathlib.Path,
     *,
     output_path: pathlib.Path | None = None,
+    metric_label: str | None = None,
 ) -> pathlib.Path:
     """Plot flow loss, gate-stratified val MSE, and high/low-w sample counts."""
 
@@ -382,7 +383,8 @@ def plot_training_history(
 
     axes[-1].set_xlabel("epoch")
     fig.suptitle(
-        f"Training history: {history_path.parent.name}/{history_path.name}",
+        f"Training history: {history_path.parent.name}/{history_path.name}"
+        + (f"\nMSE: {metric_label}; training loss follows the original objective" if metric_label else ""),
         fontsize=12,
         y=0.97,
     )

@@ -172,6 +172,16 @@ class TactileEmbeddingCache:
             raise ValueError(f"tactile embedding cache does not match training inputs: {mismatches}")
         if not (self.cache_dir / TACTILE_EMBEDDINGS_NAME).is_file():
             raise FileNotFoundError(f"tactile embeddings not found: {self.cache_dir / TACTILE_EMBEDDINGS_NAME}")
+        self._coverage: np.ndarray | None = None
+        if self.metadata.get("coverage") == "sampled_action_context":
+            indices = np.load(self.cache_dir / "computed_frame_indices.npy", allow_pickle=False)
+            if (indices.ndim != 1 or indices.dtype.kind not in "iu"
+                    or np.any(indices < 0) or np.any(indices >= total_frames)
+                    or np.any(indices[1:] <= indices[:-1])
+                    or len(indices) != self.metadata.get("completed_frames")):
+                raise ValueError("invalid sampled tactile cache frame coverage")
+            self._coverage = np.zeros(total_frames, dtype=bool)
+            self._coverage[indices] = True
 
     def _array(self) -> np.ndarray:
         if self._embeddings is None:
@@ -193,12 +203,16 @@ class TactileEmbeddingCache:
         index = int(frame_index)
         if index < 0 or index >= len(self):
             raise IndexError(index)
+        if self._coverage is not None and not self._coverage[index]:
+            raise ValueError(f"tactile frame {index} was not included in sampled cache")
         return np.array(self._array()[index], copy=True)
 
     def get_many(self, frame_indices: Sequence[int] | np.ndarray) -> np.ndarray:
         indices = np.asarray(frame_indices, dtype=np.int64)
         if np.any(indices < 0) or np.any(indices >= len(self)):
             raise IndexError("tactile embedding frame index out of range")
+        if self._coverage is not None and not np.all(self._coverage[indices]):
+            raise ValueError("requested tactile frames were not included in sampled cache")
         return np.array(self._array()[indices], copy=True)
 
     def __getstate__(self) -> dict[str, Any]:

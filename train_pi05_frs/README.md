@@ -6,40 +6,44 @@ training. On `/workspace`, it uses `/workspace/venvs/pi05_frs_train` for trainin
 `/workspace/venvs/lerobot_data_tools` for LeRobot dataset download/conversion. Both are
 separate from the pure-vision Pi0.5 training and deployment environments.
 
-Outside `/workspace`, the package-local training environment is `train_pi05_frs/.venv`.
+The current flow-matching configurations are:
 
-For **four task-specific frozen Pi0.5 models and one shared 20D tactile repair network**,
-use [the shared four-task guide](SHARED_FOUR_TASKS.md) and
-`scripts/start_frs_pi05_shared_train.sh`. The existing single-task launchers keep their
-original objectives and native interfaces.
+| Configuration | Objective | Loss terms |
+| --- | --- | --- |
+| `configs/train_pi05_frs_right.yaml` | `composite_gated` (right hand) | 5 |
+| `configs/train_pi05_frs_bimanual_gated.yaml` | `bimanual_gated` (both hands, default) | 5 |
 
-For a fresh single-RTX-4090 instance, use [the complete 4090 startup steps](START_4090.md)
-and `configs/train_pi05_frs_shared_four_tasks_4090.yaml` (cache batch 4, tactile batch 32,
-FRS batch 32). The profile shares frozen assets/caches and writes a new `shared_frs_4090` run.
+Both use `composite_fm + 4 * decode + 0.5 * low_safety + 4 * rank + 2 * repair`.
+The former scalar `gated` configuration has been removed. The separate v3 configurations
+use `learned_residual_gated`; they do not define the flow-matching objective described here.
+
+For the matched single-hand decode/GT-endpoint ablations and complete raw-data exports,
+see [ABLATION.md](ABLATION.md).
 
 ## Set up and run
 
-Run commands from the repository root. The launcher selects only the package-local interpreter,
+Run commands from the repository root. The launcher selects the project training interpreter
+(`train_pi05_frs/.venv` by default outside `/workspace`),
 puts `train_pi05_frs/src` before the repository on `PYTHONPATH`, and then changes into this project.
 
 ```bash
 cd /workspace/FRS_Tact
 bash scripts/setup_env.sh --pi05_frs_train
 
-# This shortcut downloads KaiyueChen/insert_01 and performs the supported v2.1 -> v3.0 conversion.
-bash scripts/download_data.sh --insert_01
+# Download the dataset used by the default bimanual configuration.
+bash scripts/download_data.sh --dataset two_tubes_03
 
 # Edit the /workspace examples first, then run a dependency-light preflight.
 bash train_pi05_frs/scripts/start_frs_pi05_train.sh --check \
-  train_pi05_frs/configs/train_pi05_frs.yaml
+  train_pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
 
 # tmux is used when available.
 bash train_pi05_frs/scripts/start_frs_pi05_train.sh \
-  train_pi05_frs/configs/train_pi05_frs.yaml
+  train_pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
 
 # Force the same ordered pipeline in the current terminal.
 FRS_FOREGROUND=1 bash train_pi05_frs/scripts/start_frs_pi05_train.sh \
-  train_pi05_frs/configs/train_pi05_frs.yaml
+  train_pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
 ```
 
 The normal pipeline validates the complete schema and all input paths, performs a Pi0.5
@@ -125,15 +129,14 @@ bash train_pi05_frs/scripts/start_frs_pi05_train.sh \
   train_pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
 ```
 
-This configuration keeps the Pi0.5 model action width at 32 dimensions, but the bimanual contract
-also supports a native 20-dimensional model. No other action width is valid. It optimizes the
+This configuration uses a native 20-dimensional Pi0.5 model; the bimanual contract also supports
+a padded 32-dimensional model. No other action width is valid. It optimizes the
 first 20 physical dimensions independently per wrist: left `0:10` and right `10:20`. For a 32D
 model, the remaining 12D padded tail uses the frozen Pi0.5/VLA endpoint and is excluded from every
 bimanual loss, aggregate metric, checkpoint tie-break, visualization, and deployment safety
 decision.
 Per-wrist Gate values choose loss targets and auxiliary weighting only; Gate is not a decoder
-input. The existing `configs/train_pi05_frs.yaml` scalar configuration remains available for
-legacy `gt`, `predicted`, and `gated` training.
+input.
 
 The tactile streams have a fixed semantic basename order: `tactile_left_0`,
 `tactile_right_0`, `tactile_left_1`, `tactile_right_1`. Training, resume, standalone evaluation,
@@ -148,7 +151,9 @@ the evaluation result.
 
 ## Configuration paths
 
-The default file is `configs/train_pi05_frs.yaml`. Absolute paths are recommended; relative local
+The launcher and all three stage tools default to `configs/train_pi05_frs_bimanual_gated.yaml`.
+For right-hand training, use `scripts/start_frs_pi05_right_train.sh` or explicitly pass
+`configs/train_pi05_frs_right.yaml`. Absolute paths are recommended; relative local
 paths are resolved from the repository root. URL values such as `gs://...` remain strings and are
 never converted through `Path`.
 
@@ -203,11 +208,11 @@ export PYTHONPATH="$PWD/src:$(dirname "$PWD")${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONSAFEPATH=1
 
 .venv/bin/python -m train_pi05_frs.tools.precompute_tactile_embeddings \
-  --config configs/train_pi05_frs.yaml
+  --config configs/train_pi05_frs_bimanual_gated.yaml
 .venv/bin/python -m train_pi05_frs.tools.prepare_frs_pi05_cache \
-  --config configs/train_pi05_frs.yaml
+  --config configs/train_pi05_frs_bimanual_gated.yaml
 .venv/bin/python -m train_pi05_frs.tools.train_frs \
-  --config configs/train_pi05_frs.yaml
+  --config configs/train_pi05_frs_bimanual_gated.yaml
 ```
 
 Evaluate one configured dataset/cache against a saved decoder checkpoint:
@@ -218,14 +223,14 @@ loader does not accept a local dataset-root override.
 
 ```bash
 PINNED_DECODER_CHECKPOINT="$(
-  readlink -f /workspace/frs_pick_tube_pi05/run_gated_v7_state_01/best
+  readlink -f /workspace/frs_two_tubes_03/run_bimanual_gated_two_tubes_03_0824_02/best
 )"
 .venv/bin/python -m train_pi05_frs.evaluate \
-  --cache-dir /workspace/frs_pick_tube_pi05/action_cache_slerpflow_k50_state_v3/KaiyueChen/pick_tube_05 \
-  --dataset-repo-id KaiyueChen/pick_tube_05 \
-  --tactile-encoder-dir /workspace/checkpoints/encoder_ckpt_0809 \
+  --cache-dir /workspace/frs_two_tubes_03/action_cache_two_tubes_03_slerpflow_k50_state_v3/KaiyueChen/two_tubes_03 \
+  --dataset-repo-id KaiyueChen/two_tubes_03 \
+  --tactile-encoder-dir /workspace/FRS_Tact/checkpoints/encoder_ckpt_0824 \
   --checkpoint-dir "${PINNED_DECODER_CHECKPOINT}" \
-  --output-dir /workspace/frs_pick_tube_pi05/run_gated_v7_state_01/evaluation
+  --output-dir /workspace/frs_two_tubes_03/run_bimanual_gated_two_tubes_03_0824_02/evaluation
 ```
 
 ## Deployment handoff and project boundary

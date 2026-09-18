@@ -11,6 +11,7 @@ import io
 import json
 import os
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,7 +27,6 @@ from .state_action_profiles import (
     StateActionProfile,
     resolve_state_action_profile,
 )
-
 
 DATASET_FORMAT = "lerobot-v2.1-parquet-vision-deco-v1"
 CAMERA_NAMES = (
@@ -485,6 +485,25 @@ class LeRobotVisionDECODataset(Dataset):
     def __len__(self) -> int:
         return len(self.index)
 
+    def sample_metadata(self, index: int) -> dict[str, object]:
+        """Return stable source/frame metadata without decoding the sample."""
+
+        episode_id, row = self.index[index]
+        spec = self._spec_by_id[episode_id]
+        valid_action_count = min(
+            self.action_chunk_size,
+            spec.length - 1 - row,
+        )
+        return {
+            "dataset_position": int(index),
+            "source": spec.source_name,
+            "episode_index": int(spec.source_episode_id),
+            "global_episode_index": int(episode_id),
+            "frame_index": int(row),
+            "valid_action_count": int(valid_action_count),
+            "full_action_horizon": valid_action_count == self.action_chunk_size,
+        }
+
     def _load_episode(self, episode_id: int) -> dict:
         if episode_id in self._episode_lru:
             self._episode_lru.move_to_end(episode_id)
@@ -575,7 +594,9 @@ class LeRobotVisionDECODataset(Dataset):
         images = torch.stack(
             [
                 self._decode_image(column, row, camera_name)
-                for column, camera_name in zip(episode["images"], CAMERA_NAMES)
+                for column, camera_name in zip(
+                    episode["images"], CAMERA_NAMES, strict=True
+                )
             ]
         )
         sample = {
@@ -600,7 +621,7 @@ class LeRobotVisionDECODataset(Dataset):
                         self.tactile_image_width,
                     )
                     for column, tactile_name in zip(
-                        episode["tactile_images"], TACTILE_NAMES
+                        episode["tactile_images"], TACTILE_NAMES, strict=True
                     )
                 ]
             )
@@ -616,11 +637,26 @@ def build_lerobot_vision_datasets(
     train_limit: int | None = None,
     val_limit: int | None = None,
     include_tactile: bool = False,
+    stats_override: Mapping[str, object] | None = None,
+    state_action_profile: str | None = None,
 ) -> tuple[LeRobotVisionDECODataset, LeRobotVisionDECODataset]:
-    """Build train/validation views with one shared train-only statistics set."""
+    """Build train/validation views with one shared train-only statistics set.
+
+    ``stats_override`` is intended for checkpoint-backed evaluation. It avoids
+    rescanning every training Parquet file and is validated against the source
+    state/action dimensions before use. Training should leave it as ``None`` so
+    statistics continue to be computed exclusively from training episodes.
+    """
 
     source_path = Path(dataset_dir).expanduser().resolve()
     source_rows, manifest_dataset_id, requested_profile = _load_sources(source_path)
+    if state_action_profile is not None:
+        if requested_profile is not None and requested_profile != state_action_profile:
+            raise ValueError(
+                "state_action_profile conflicts with the dataset manifest: "
+                f"requested={state_action_profile!r}, manifest={requested_profile!r}"
+            )
+        requested_profile = state_action_profile
     if action_chunk_size <= 0:
         raise ValueError(f"action_chunk_size must be positive, got {action_chunk_size}")
     specs = []
@@ -706,7 +742,28 @@ def build_lerobot_vision_datasets(
         )
     if expected_profile is None:
         raise ValueError("LeRobot dataset has no state/action profile")
-    stats = _compute_train_stats(specs, set(train_episode_ids), expected_profile)
+    if stats_override is None:
+        stats = _compute_train_stats(specs, set(train_episode_ids), expected_profile)
+    else:
+        expected_stats = {
+            "observation_mean": (expected_profile.state_dim, False),
+            "observation_std": (expected_profile.state_dim, True),
+            "action_mean": (expected_profile.action_dim, False),
+            "action_std": (expected_profile.action_dim, True),
+        }
+        stats = {}
+        for name, (dimension, must_be_positive) in expected_stats.items():
+            if name not in stats_override:
+                raise ValueError(f"stats_override is missing {name!r}")
+            value = np.asarray(stats_override[name], dtype=np.float32)
+            if value.shape != (dimension,) or not np.isfinite(value).all():
+                raise ValueError(
+                    f"stats_override[{name!r}] must be finite with shape "
+                    f"({dimension},), got {value.shape}"
+                )
+            if must_be_positive and np.any(value <= 0):
+                raise ValueError(f"stats_override[{name!r}] must be strictly positive")
+            stats[name] = value
     dataset_id = (
         f"{manifest_dataset_id}@vision2-v1-val{validation_ratio:g}-seed{split_seed}"
     )

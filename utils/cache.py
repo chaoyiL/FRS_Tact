@@ -656,9 +656,12 @@ class MultiCachedPairs:
         shuffle: bool,
         seed: int,
         source_balanced: bool = False,
+        cache_indices: Sequence[int] | None = None,
     ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
         if batch_size <= 0:
             raise ValueError(f"batch_size must be positive, got {batch_size}.")
+        if cache_indices is not None and source_balanced:
+            raise ValueError("cache_indices cannot be combined with source_balanced sampling")
         if source_balanced:
             quotas = self.source_batch_quotas(batch_size)
             batch_count = self.batch_count(split, batch_size=batch_size, source_balanced=True)
@@ -686,6 +689,13 @@ class MultiCachedPairs:
                 batch_index_groups.append(batch_indices)
         else:
             indices = self.indices(split)
+            if cache_indices is not None:
+                selected = np.asarray(cache_indices, dtype=np.int64)
+                if selected.ndim != 1 or len(np.unique(selected)) != len(selected):
+                    raise ValueError("cache_indices must be a unique one-dimensional selection")
+                if not np.isin(selected, indices).all():
+                    raise ValueError("cache_indices must belong to the requested split")
+                indices = selected
             if shuffle:
                 indices = np.random.default_rng(seed).permutation(indices)
             batch_index_groups = [

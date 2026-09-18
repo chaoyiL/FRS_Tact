@@ -317,6 +317,41 @@ def test_cached_conditioner_returns_per_wrist_change_for_source_episode_baseline
     np.testing.assert_allclose(change, [[0.0, 2.0], [0.0, 2.0]], atol=1e-6)
 
 
+def test_episode_frame_numbers_are_source_aware():
+    conditioner = CachedTactileEmbeddingBatches.__new__(CachedTactileEmbeddingBatches)
+    conditioner.pairs = FakeMultiPairs()
+    conditioner._episode_starts = [np.array([10]), np.array([0, 4])]
+    np.testing.assert_array_equal(conditioner.episode_frame_indices([0, 2, 1]), [2, 1, 3])
+
+
+@pytest.mark.parametrize("mode", ["cached", "raw_local", "raw_mp"])
+def test_selected_tactile_batches_forward_selection_before_loading(mode):
+    conditioner = CachedTactileEmbeddingBatches.__new__(CachedTactileEmbeddingBatches)
+    seen = []
+
+    def pairs_batches(split, *, cache_indices, **kwargs):
+        seen.append(list(cache_indices))
+        ids = np.asarray(cache_indices)
+        actions = np.zeros((len(ids), 2, 3), dtype=np.float32)
+        yield ids, actions, actions, actions, np.zeros((len(ids), 2), dtype=np.float32)
+
+    conditioner.pairs = SimpleNamespace(batches=pairs_batches)
+    conditioner.return_raw_images = mode != "cached"
+    conditioner.pipeline_prefetch = 1
+    conditioner.encode_cache_indices = lambda ids: np.ones((len(ids), 2, 4, 8), dtype=np.float32)
+    conditioner.load_window_images = lambda ids: np.ones((len(ids), 2, 4, 3, 3, 3), dtype=np.uint8)
+    conditioner._samples_for_cache_indices = lambda ids: list(ids)
+    conditioner._mp_loader = (
+        SimpleNamespace(iter_image_batches=lambda batches: (
+            conditioner.load_window_images(batch) for batch in batches
+        )) if mode == "raw_mp" else None
+    )
+    batch = next(conditioner.batches("val", batch_size=2, shuffle=False, seed=0, cache_indices=[3, 8]))
+    assert seen == [[3, 8]]
+    np.testing.assert_array_equal(batch[0], [3, 8])
+    assert batch[-1].dtype == (np.float32 if mode == "cached" else np.uint8)
+
+
 class CachedRawImageLoaderTest(unittest.TestCase):
     def test_decode_tactile_window_batch_two_tuples(self):
         images = decode_tactile_window_batch(

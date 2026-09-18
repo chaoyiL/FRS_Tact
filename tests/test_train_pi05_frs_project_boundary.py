@@ -38,7 +38,6 @@ TRAINING_SOURCE_MAPPINGS = {
     )
 }
 PIPELINE_SOURCE_MAPPINGS = {
-    "configs/train_pi05_frs.yaml": "train_pi05_frs/configs/train_pi05_frs.yaml",
     "scripts/start_frs_pi05_train.sh": (
         "train_pi05_frs/scripts/start_frs_pi05_train.sh"
     ),

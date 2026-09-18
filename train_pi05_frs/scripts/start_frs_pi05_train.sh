@@ -104,7 +104,7 @@ main() {
         esac
         shift
     done
-    config_path="${config_path:-${TRAIN_ROOT}/configs/train_pi05_frs.yaml}"
+    config_path="${config_path:-${TRAIN_ROOT}/configs/train_pi05_frs_bimanual_gated.yaml}"
 
     [[ -x "${TRAIN_PYTHON}" ]] || fail "training Python is not executable: ${TRAIN_PYTHON}"
     # Preserve the venv's python symlink: resolving its target would bypass

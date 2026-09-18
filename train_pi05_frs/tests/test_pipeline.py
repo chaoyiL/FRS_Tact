@@ -25,7 +25,7 @@ from train_pi05_frs.tools.train_frs import load_config, validate_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TRAIN_ROOT = REPO_ROOT / "train_pi05_frs"
-CONFIG_PATH = TRAIN_ROOT / "configs" / "train_pi05_frs.yaml"
+CONFIG_PATH = TRAIN_ROOT / "configs" / "train_pi05_frs_bimanual_gated.yaml"
 LAUNCHER = TRAIN_ROOT / "scripts" / "start_frs_pi05_train.sh"
 
 
@@ -319,15 +319,20 @@ def _write_config(tmp_path: Path, config: dict[str, Any] | None = None) -> tuple
 
 
 def test_default_config_and_tools_live_inside_training_project() -> None:
-    from train_pi05_frs.tools import prepare_frs_pi05_cache, train_frs
+    from train_pi05_frs.tools import (
+        precompute_tactile_embeddings,
+        prepare_frs_pi05_cache,
+        train_frs,
+    )
 
     assert CONFIG_PATH.is_file()
+    assert precompute_tactile_embeddings.DEFAULT_CONFIG == CONFIG_PATH
     assert prepare_frs_pi05_cache.DEFAULT_CONFIG == CONFIG_PATH
     assert train_frs.DEFAULT_CONFIG == CONFIG_PATH
     config = train_frs.load_config(CONFIG_PATH)
-    assert config["checkpoint"] == "gs://openpi-assets/checkpoints/pi05_base"
     assert config["action_cache"]["reverse_solver"] == "slerpflow"
-    assert config["frs_training"]["loss_mode"] == "gated"
+    assert config["frs_training"]["loss_mode"] == BIMANUAL_LOSS_MODE
+    validate_config(config, check_paths=False)
 
 
 def test_bimanual_config_is_independent_and_validated():

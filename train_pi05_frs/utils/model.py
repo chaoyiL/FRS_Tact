@@ -23,6 +23,7 @@ from train_pi05_frs.utils.bimanual_schema import (
 from train_pi05_frs.utils.integration import fireflow_integrate_velocity
 from train_pi05_frs.utils.objective_schema import COMPOSITE_GATED_LOSS_MODE
 from train_pi05_frs.utils.objective_schema import LEARNED_RESIDUAL_GATED_LOSS_MODE
+from train_pi05_frs.utils.objective_schema import validate_uniform_objective
 
 Array = jax.Array
 FlowSolver = Literal["euler", "fireflow"]
@@ -541,6 +542,15 @@ def learned_residual_gate_loss_components_per_sample(
     }
 
 
+def project_action_dimensions(action: Array, dimensions: int | None) -> Array:
+    """Remove excluded coordinates from both the flow input and its velocity."""
+    if dimensions is None:
+        return action
+    if dimensions not in (9, 10) or action.shape[-1] != 10:
+        raise ValueError("uniform action projection requires 10D actions and dimensions=9 or 10")
+    return jnp.concatenate((action[..., :dimensions], jnp.zeros_like(action[..., dimensions:])), axis=-1)
+
+
 def flow_matching_loss_per_sample(
     model: TactileConditionedFlowDecoder,
     x_base: Array,
@@ -550,7 +560,10 @@ def flow_matching_loss_per_sample(
     *,
     state: Array | None = None,
     state_keep_mask: Array | None = None,
+    action_dimensions: int | None = None,
 ) -> Array:
+    x_base = project_action_dimensions(x_base, action_dimensions)
+    target = project_action_dimensions(target, action_dimensions)
     t_view = t[:, None, None]
     x_t = (1.0 - t_view) * x_base + t_view * target
     target_velocity = target - x_base
@@ -561,7 +574,8 @@ def flow_matching_loss_per_sample(
         state=state,
         state_keep_mask=state_keep_mask,
     )
-    return jnp.mean(jnp.square(predicted_velocity - target_velocity), axis=(1, 2))
+    residual = (predicted_velocity - target_velocity)[..., :action_dimensions]
+    return jnp.mean(jnp.square(residual), axis=(1, 2))
 
 
 def project_bimanual_action_for_model(action: Array) -> Array:
@@ -963,7 +977,32 @@ def gated_loss_components_per_sample(
     low_gate_threshold: float = 0.3,
     high_gate_threshold: float = 0.7,
     use_composite_endpoint: bool = False,
+    composite_fm_target: str = "gated",
+    composite_decode_target: str = "gated",
+    loss_action_dim: int | None = None,
+    supervision_mode: str | None = None,
 ) -> dict[str, Array]:
+    validate_uniform_objective(
+        loss_action_dim, supervision_mode,
+        low_gate_safety_weight=low_gate_safety_weight,
+        rank_weight=rank_weight, repair_weight=repair_weight,
+    )
+    if loss_action_dim is not None:
+        if not use_composite_endpoint:
+            raise ValueError("uniform supervision requires a composite objective")
+        if composite_fm_target != "gated" or composite_decode_target != "gated":
+            raise ValueError("uniform supervision cannot use independent legacy target switches")
+        composite_fm_target = composite_decode_target = (
+            "gated" if supervision_mode == "tactile_adaptive" else "gt"
+        )
+    if composite_fm_target not in ("gated", "gt"):
+        raise ValueError(f"unsupported composite FM target: {composite_fm_target!r}")
+    if composite_fm_target != "gated" and not use_composite_endpoint:
+        raise ValueError("composite_fm_target requires a composite endpoint")
+    if composite_decode_target not in ("gated", "gt"):
+        raise ValueError(f"unsupported composite decode target: {composite_decode_target!r}")
+    if composite_decode_target == "gt" and composite_fm_target != "gt":
+        raise ValueError("composite_decode_target=gt requires composite_fm_target=gt")
     if low_gate_safety_weight < 0:
         raise ValueError(
             f"low-gate safety weight must be non-negative, got {low_gate_safety_weight}."
@@ -983,7 +1022,8 @@ def gated_loss_components_per_sample(
         high_gate_threshold=high_gate_threshold,
     )
     steered_action_dim = (
-        9 if use_composite_endpoint and gt_action.shape[-1] == 10 else None
+        loss_action_dim if loss_action_dim is not None
+        else (9 if use_composite_endpoint and gt_action.shape[-1] == 10 else None)
     )
     if use_composite_endpoint:
         target, _ = composite_endpoint(
@@ -994,6 +1034,10 @@ def gated_loss_components_per_sample(
             high_gate_threshold=high_gate_threshold,
             steered_action_dim=steered_action_dim,
         )
+        if composite_fm_target == "gt":
+            # Uniform objectives set FM and decode together above. Historical
+            # configs retain their independent FM endpoint for compatibility.
+            target = gt_action
         composite_flow = flow_matching_loss_per_sample(
             model,
             x_base,
@@ -1002,6 +1046,7 @@ def gated_loss_components_per_sample(
             tactile_seq,
             state=state,
             state_keep_mask=state_keep_mask,
+            action_dimensions=loss_action_dim,
         )
         zeros = jnp.zeros_like(composite_flow)
         components = {
@@ -1060,6 +1105,7 @@ def gated_loss_components_per_sample(
             solver=aux_decode_solver,
             state=state,
             state_keep_mask=state_keep_mask,
+            action_dimensions=loss_action_dim,
         )
     raw_weights = jnp.clip(jax.lax.stop_gradient(gate_weights), 0.0, 1.0)
     high_strength = raw_weights * (raw_weights >= float(high_gate_threshold))
@@ -1085,7 +1131,14 @@ def gated_loss_components_per_sample(
     if aux_decode_weight != 0.0:
         assert decoded_for_aux is not None
         mse_gt = jnp.mean(jnp.square(decoded_for_aux - gt_for_aux), axis=(1, 2))
-        if use_composite_endpoint:
+        if composite_decode_target == "gt":
+            # GT-only supervision uses the same selected dimensions as FM;
+            # historical all-GT checkpoints used all ten decode dimensions.
+            components["decode"] = float(aux_decode_weight) * jnp.mean(
+                jnp.square(decoded_for_aux - gt_for_aux) if loss_action_dim is not None
+                else jnp.square(decoded - gt_action), axis=(1, 2)
+            )
+        elif use_composite_endpoint:
             mse_pred = jnp.mean(
                 jnp.square(decoded_for_aux - predicted_for_aux), axis=(1, 2)
             )
@@ -1324,6 +1377,10 @@ def gated_flow_matching_loss_per_sample(
     nnx.jit,
     static_argnames=(
         "loss_mode",
+        "composite_fm_target",
+        "composite_decode_target",
+        "loss_action_dim",
+        "supervision_mode",
         "gate_lambda",
         "aux_decode_weight",
         "aux_decode_steps",
@@ -1359,6 +1416,10 @@ def _train_step_jit(
     state: Array | None = None,
     state_dropout_rate: float = 0.0,
     loss_mode: str = "gt",
+    composite_fm_target: str = "gated",
+    composite_decode_target: str = "gated",
+    loss_action_dim: int | None = None,
+    supervision_mode: str | None = None,
     gate_lambda: float = 1.0,
     aux_decode_weight: float = 1.0,
     aux_decode_steps: int = 10,
@@ -1482,6 +1543,9 @@ def _train_step_jit(
                 low_gate_threshold=low_gate_threshold,
                 high_gate_threshold=high_gate_threshold,
                 use_composite_endpoint=True,
+                composite_fm_target=composite_fm_target,
+                composite_decode_target=composite_decode_target,
+                loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
             )
             components = {
                 name: jnp.mean(per_sample[name])
@@ -1577,6 +1641,10 @@ def train_step(
     state: Array | None = None,
     state_dropout_rate: float = 0.0,
     loss_mode: str = "gt",
+    composite_fm_target: str = "gated",
+    composite_decode_target: str = "gated",
+    loss_action_dim: int | None = None,
+    supervision_mode: str | None = None,
     gate_lambda: float = 1.0,
     aux_decode_weight: float = 1.0,
     aux_decode_steps: int = 10,
@@ -1600,6 +1668,20 @@ def train_step(
 ) -> tuple[Array, dict[str, Array]]:
     """Validate host-side Gate contracts before the compiled optimizer update."""
 
+    validate_uniform_objective(
+        loss_action_dim, supervision_mode, low_gate_safety_weight=low_gate_safety_weight,
+        rank_weight=rank_weight, repair_weight=repair_weight,
+    )
+    if loss_action_dim is not None and loss_mode != COMPOSITE_GATED_LOSS_MODE:
+        raise ValueError("uniform supervision requires composite_gated")
+    if composite_fm_target not in ("gated", "gt"):
+        raise ValueError(f"unsupported composite FM target: {composite_fm_target!r}")
+    if composite_fm_target != "gated" and loss_mode != COMPOSITE_GATED_LOSS_MODE:
+        raise ValueError("composite_fm_target=gt requires composite_gated")
+    if composite_decode_target not in ("gated", "gt"):
+        raise ValueError(f"unsupported composite decode target: {composite_decode_target!r}")
+    if composite_decode_target == "gt" and composite_fm_target != "gt":
+        raise ValueError("composite_decode_target=gt requires composite_fm_target=gt")
     if loss_mode in ("gated", COMPOSITE_GATED_LOSS_MODE):
         host_gates = np.asarray(jax.device_get(gate_weights))
         if host_gates.shape != (x_base.shape[0],):
@@ -1643,6 +1725,9 @@ def train_step(
         state=state,
         state_dropout_rate=state_dropout_rate,
         loss_mode=loss_mode,
+        composite_fm_target=composite_fm_target,
+        composite_decode_target=composite_decode_target,
+        loss_action_dim=loss_action_dim, supervision_mode=supervision_mode,
         gate_lambda=gate_lambda,
         aux_decode_weight=aux_decode_weight,
         aux_decode_steps=aux_decode_steps,
@@ -1665,7 +1750,7 @@ def train_step(
     )
 
 
-@partial(nnx.jit, static_argnames=("num_steps",))
+@partial(nnx.jit, static_argnames=("num_steps", "action_dimensions"))
 def decode_euler(
     model: TactileConditionedFlowDecoder,
     x_base: Array,
@@ -1674,7 +1759,9 @@ def decode_euler(
     num_steps: int,
     state: Array | None = None,
     state_keep_mask: Array | None = None,
+    action_dimensions: int | None = None,
 ) -> Array:
+    x_base = project_action_dimensions(x_base, action_dimensions)
     if num_steps <= 0:
         raise ValueError(f"num_steps must be positive, got {num_steps}.")
     batch_size = x_base.shape[0]
@@ -1683,12 +1770,14 @@ def decode_euler(
 
     def body(step: int, x_t: Array) -> Array:
         t = jnp.full((batch_size,), step * dt, dtype=jnp.float32)
-        return x_t + dt * model.velocity_from_condition(x_t, t, condition)
+        return x_t + dt * project_action_dimensions(
+            model.velocity_from_condition(x_t, t, condition), action_dimensions
+        )
 
     return jax.lax.fori_loop(0, num_steps, body, jnp.asarray(x_base, dtype=jnp.float32))
 
 
-@partial(nnx.jit, static_argnames=("num_steps",))
+@partial(nnx.jit, static_argnames=("num_steps", "action_dimensions"))
 def decode_fireflow(
     model: TactileConditionedFlowDecoder,
     x_base: Array,
@@ -1697,10 +1786,14 @@ def decode_fireflow(
     num_steps: int,
     state: Array | None = None,
     state_keep_mask: Array | None = None,
+    action_dimensions: int | None = None,
 ) -> Array:
+    x_base = project_action_dimensions(x_base, action_dimensions)
     condition = model.encode_condition(tactile_seq, state, state_keep_mask)
     return fireflow_integrate_velocity(
-        lambda x, t: model.velocity_from_condition(x, t, condition),
+        lambda x, t: project_action_dimensions(
+            model.velocity_from_condition(x, t, condition), action_dimensions
+        ),
         x_base,
         num_steps=num_steps,
     )
@@ -1836,6 +1929,7 @@ def decode_actions(
     solver: FlowSolver = "euler",
     state: Array | None = None,
     state_keep_mask: Array | None = None,
+    action_dimensions: int | None = None,
 ) -> Array:
     if solver == "euler":
         return decode_euler(
@@ -1845,6 +1939,7 @@ def decode_actions(
             num_steps=num_steps,
             state=state,
             state_keep_mask=state_keep_mask,
+            action_dimensions=action_dimensions,
         )
     if solver == "fireflow":
         return decode_fireflow(
@@ -1854,6 +1949,7 @@ def decode_actions(
             num_steps=num_steps,
             state=state,
             state_keep_mask=state_keep_mask,
+            action_dimensions=action_dimensions,
         )
     raise ValueError(f"solver must be 'euler' or 'fireflow', got {solver!r}.")
 

@@ -134,9 +134,10 @@ class EvaluationContext:
     checkpoint_metadata: Mapping[str, Any]
     provenance: Mapping[str, Any]
 
-    def batches(self, *, split: str, batch_size: int):
+    def batches(self, *, split: str, batch_size: int, cache_indices=None):
+        selection = {} if cache_indices is None else {"cache_indices": cache_indices}
         for indices, x_base, vla, gt, state, tactile in self.conditioner.batches(
-            split, batch_size=batch_size, shuffle=False, seed=0
+            split, batch_size=batch_size, shuffle=False, seed=0, **selection
         ):
             source_indices, local_indices = self.pairs.source_and_local_indices(indices)
             dataset_indices = self.pairs.metadata_values(indices, "dataset_index")
@@ -165,7 +166,7 @@ class EvaluationContext:
                 vla,
                 gt,
                 np.asarray(state, dtype=np.float32),
-                np.asarray(tactile, dtype=np.float32),
+                np.asarray(tactile),
                 metadata,
             )
 
@@ -257,6 +258,7 @@ def load_evaluation_context(
     config_path: Path,
     checkpoint_dir: Path | None = None,
     allow_unverified_provenance: bool = False,
+    build_episode_baselines: bool = True,
 ) -> EvaluationContext:
     """Load and validate a gated FRS checkpoint plus its multi-source caches."""
 
@@ -398,7 +400,7 @@ def load_evaluation_context(
         history_stride=history_stride,
         embedding_dim=_positive_int(model_config, "tactile_embedding_dim", 512),
         image_size=_positive_int(model_config, "tactile_image_size", 224),
-        build_episode_baselines=True,
+        build_episode_baselines=build_episode_baselines,
         return_raw_images=bool(
             getattr(model.config, "tactile_encoder_trainable", False)
         ),
