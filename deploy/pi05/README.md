@@ -3,7 +3,7 @@
 `/home/typhon/FRS_Tact/deploy/pi05` 是一个自包含的 Pi0.5 部署目录：它同时
 提供纯视觉和 Pi0.5 + FRS 两种客户端，但它们使用不同的配置和一键启动脚本。
 其中只保留部署客户端、Pi0.5 JAX 推理代码和 FRS/触觉最小推理运行时；不包含
-FRS 训练、encoder 训练、数据集准备或模态分析代码。不要使用
+FRS 训练、encoder 训练或数据集准备代码。不要使用
 `/home/typhon/FRS_Tact` 根目录为 SmolVLA 准备的 Python 环境。
 
 本目录不复制 checkpoint、token、tokenizer 缓存或机器人端文件。
@@ -112,7 +112,7 @@ bash deploy/pi05/scripts/start_pi05_frs.sh --max-iterations 2
 - `vb3_robot_server` 的 token 与已启动服务。
 
 当前示例路径可在两个 `configs/deploy_pi05*.yaml` 中查看并按实际部署环境改写。
-本目录不提供训练、cache 准备、encoder 训练或模态分析入口；这些工作应使用
+本目录不提供 FRS 训练、cache 准备或 encoder 训练入口；这些工作应使用
 `FRS_Tact` 根目录对应的独立工程与工作流。
 
 ## 协议与 dry-run 边界

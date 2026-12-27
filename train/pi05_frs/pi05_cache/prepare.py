@@ -1,14 +1,6 @@
-"""pi0.5 analogue of prepare.py: precompute predicted actions, reverse-integrated x_base, and GT
-actions for FRS, using lerobot.policies.pi05_jax instead of SmolVLA JAX.
+"""使用 Pi0.5 生成 FRS 动作缓存，保存预测动作、反向积分得到的 x_base 和真实动作。
 
-Structurally identical to prepare.py (record selection via utils/cache.py's build_records,
-manifest/resume handling, memmap arrays are all shared) -- only the model side (loading,
-observation-building, sampling) differs, via modalities_eval.pi05_utils.Pi05EvalModel and
-utils.pi05_source_model.sample_and_reverse instead of modalities_eval.utils.SmolVLAEvalModel and
-utils.source_model.sample_and_reverse.
-
-UNTESTED, like the rest of this branch's pi0.5 integration -- see
-src/lerobot/policies/pi05_jax/README.md and pi05_frs_plan.md.
+policy_inputs 负责模型加载与观测预处理，source_model 负责采样和反向积分。
 """
 
 from __future__ import annotations
@@ -209,8 +201,7 @@ def load_norm_stats_or_raise(
 ) -> tuple[NormStats, NormStats]:
     """Load state/action NormStats, failing loudly instead of silently picking a default.
 
-    See modalities_eval/pi05_utils.py's module docstring and pi05_frs_plan.md: pi0.5's released
-    checkpoints only ship norm stats for the datasets they were trained on, keyed by `asset_id`.
+    Released Pi0.5 checkpoints provide dataset-specific norm stats keyed by `asset_id`.
     There is no asset_id for a brand-new robot/dataset -- the caller must have already decided
     (and computed, if needed) which stats to use before calling this.
     """
@@ -290,7 +281,7 @@ def prepare_cache(
     action_dim: int,
     action_horizon: int,
     # Must match the TrainConfig the checkpoint was trained with; the defaults describe the
-    # official pi05_base. See modalities_eval/pi05_utils.py:Pi05SampleProcessor.
+    # official pi05_base. See policy_inputs.Pi05SampleProcessor.
     paligemma_variant: str = "gemma_2b",
     action_expert_variant: str = "gemma_300m",
     model_sample_steps: int,

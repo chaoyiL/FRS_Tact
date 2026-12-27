@@ -16,4 +16,4 @@
 
 已有环境迁移后，请检查本地 `env_path`、外部启动脚本和配置中的绝对路径。需要重新生成环境时，按对应项目的安装说明操作。
 
-各级 `tests/` 目录仅在本地保留。模块文档中引用这些目录的测试命令需要本地测试文件。干净检出后可在根环境执行 `JAX_PLATFORMS=cpu python -m pytest modalities_eval`。
+各级 `tests/` 目录仅在本地保留。模块文档中引用这些目录的测试命令需要本地测试文件。干净检出后可用根环境运行 `python -m train.smolvla_frs.prepare_frs_caches --help` 检查缓存入口。

@@ -17,7 +17,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from modalities_eval.utils import EvalObservation
 from train.encoder.utils.checkpoint import load_tactile_encoder
 from train.encoder.utils.image_dataset import parse_image_to_unit
 from train.encoder.utils.model import tactile_clip_config_from_dict
@@ -27,7 +26,7 @@ from train.smolvla_frs.utils.checkpoint import load_checkpoint as load_frs_check
 from train.smolvla_frs.utils.data import resolve_tactile_window, tactile_change_from_tokens
 from train.smolvla_frs.utils.model import decode_actions
 from utils.integration import REVERSE_INTEGRATION_VERSION
-from utils.source_model import reverse_integrate_actions
+from utils.source_flow import reverse_integrate_prepared_actions
 
 
 def prepare_tactile_batch(image: Any, image_size: int) -> np.ndarray:
@@ -1160,18 +1159,6 @@ class FRSSteeringPolicy:
         finally:
             self._restore_live_state(snapshot)
 
-    @staticmethod
-    def _eval_observation(policy: Any, observation: Mapping[str, Any], task: str) -> EvalObservation:
-        batch = policy.preprocessor.prepare(observation, task)
-        return EvalObservation(
-            images=batch["images"],
-            image_masks=batch["image_masks"],
-            language_tokens=batch["language_tokens"],
-            language_masks=batch["language_masks"],
-            state=batch["state"],
-            image_keys=tuple(policy.config.image_keys),
-        )
-
     # steering entrypoint
     def steer(
         self,
@@ -1191,10 +1178,10 @@ class FRSSteeringPolicy:
         tactile_seq = self.history.window_tokens()[None, ...]
         change = tactile_change_from_tokens(current[None, ...], self._episode_baseline[None, ...])
 
-        eval_observation = self._eval_observation(policy, observation, task)
-        x_base = reverse_integrate_actions(
+        prepared = policy.preprocessor.prepare(observation, task)
+        x_base = reverse_integrate_prepared_actions(
             policy,
-            eval_observation,
+            prepared,
             vla_actions,
             num_steps=self.config.reverse_steps,
             solver=self.config.reverse_solver,
@@ -1202,7 +1189,7 @@ class FRSSteeringPolicy:
 
         legacy_decode_kwargs: dict[str, Any] = {}
         if self._uses_state():
-            legacy_decode_kwargs["state"] = eval_observation.state
+            legacy_decode_kwargs["state"] = prepared["state"]
         refined = decode_actions(
             self.model,
             x_base,

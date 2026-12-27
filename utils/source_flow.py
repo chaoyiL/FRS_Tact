@@ -55,12 +55,14 @@ class VelocityContext:
     cache: tuple[tuple[jax.Array, jax.Array], ...]
 
 
+# JIT closures retain the functional model, not its short-lived cache or policy
+# wrapper. Python may reuse a wrapper's id when loading the next dataset.
 _PREFIX_CACHE: dict[int, Any] = {}
 _REVERSE_CACHE: dict[tuple[int, int, str], Any] = {}
 
 
 def _jitted_prefix_builder(model: PreparedReverseModel):
-    cache_key = id(model)
+    cache_key = id(model.model)
     run = _PREFIX_CACHE.get(cache_key)
     if run is not None:
         return run
@@ -111,7 +113,7 @@ def _jitted_reverse_from_context(
     num_steps: int,
     solver: ReverseSolver,
 ):
-    cache_key = (id(model), num_steps, solver)
+    cache_key = (id(model.model), num_steps, solver)
     run = _REVERSE_CACHE.get(cache_key)
     if run is not None:
         return run

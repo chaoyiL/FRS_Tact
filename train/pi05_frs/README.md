@@ -242,9 +242,8 @@ For bimanual deployment, hand off a pinned bimanual checkpoint generation togeth
 matching 20D or 32D configuration and assets; the deployment runtime validates the checkpoint's
 fixed 20D physical-action and tactile-order metadata before loading it.
 
-Encoder training remains in `train/encoder`, and modality analysis remains outside this project.
-This package consumes their stable outputs only. It does not contain deployment clients, encoder
-training, SmolVLA training, or general modality-analysis workflows.
+触觉编码器由 [train/encoder](../encoder/README.md) 训练。本项目使用其输出的权重。
+触觉变化量和门控计算位于 `utils/tactile_gate.py`，可单独用 NumPy 调用。
 
 ## Verification status
 

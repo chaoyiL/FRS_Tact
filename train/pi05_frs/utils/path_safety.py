@@ -24,7 +24,6 @@ _PROTECTED_SUBTREES = tuple(
         "deploy/smolvla",
         "docs",
         "lerobot",
-        "modalities_eval",
         "scripts",
         "tests",
         "tools",

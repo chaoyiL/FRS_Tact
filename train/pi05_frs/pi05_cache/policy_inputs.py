@@ -1,23 +1,7 @@
-"""pi0.5 analogue of modalities_eval/utils.py's SmolVLAEvalModel: checkpoint + dataset-sample ->
-Observation glue for FRS action_cache generation.
+"""使用与 Pi0.5 训练相同的预处理步骤生成 FRS 动作缓存的观测。
 
-A separate class rather than a SmolVLAEvalModel subclass/branch: pi0.5's observation format
-differs enough (fixed base_0_rgb/left_wrist_0_rgb/right_wrist_0_rgb image keys, and -- critically
--- state baked into the tokenized prompt rather than passed as a continuous input, see
-pi05_jax/tokenizer.py) that sharing SmolVLAEvalModel's code would mean more branching than
-duplication.
-
-The preprocessing itself is *not* hand-written: `prepare_sample` composes the same vendored openpi
-transforms the trainer uses (`pi05_jax/transforms.py`, driven by
-`pi05_jax/policies/pick_tube_policy.py`), in the same order openpi's
-`training/config.py:ModelTransformFactory` and `training/data_loader.py:transform_dataset` use --
-
-    repack -> PickTubeInputs -> Normalize -> ResizeImages -> TokenizePrompt -> PadStatesAndActions
-
--- so a sample fed to the action cache is preprocessed byte-identically to one fed to training.
-The class keeps its own constructor (camera_map / explicit norm stats) rather than taking a
-`TrainConfig`, because FRS's cache tools are configured from YAML per dataset; see
-prepare_pi05.py.
+配置按数据集指定相机映射和归一化统计。状态随提示词一起编码。
+处理顺序为 repack → PickTubeInputs → Normalize → ResizeImages → TokenizePrompt → PadStatesAndActions。
 """
 
 from __future__ import annotations

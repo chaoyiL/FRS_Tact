@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import threading
@@ -25,15 +26,10 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from lerobot.datasets import LeRobotDataset, LeRobotDatasetMetadata
+from train.smolvla.cache_source import SmolVLACacheSource
 from train.smolvla.data import action_delta_timestamps
 from train.smolvla.data import prepare_lerobot_batch
 from train.smolvla.data import resolve_source_visual_keys
-
-from modalities_eval.utils import EvalObservation
-from modalities_eval.utils import SmolVLAEvalModel
-from modalities_eval.utils import add_eval_data_arguments
-from modalities_eval.utils import load_model
-from modalities_eval.utils import parse_rename_map
 from utils.cache import CACHE_VERSION
 from utils.cache import MANIFEST_NAME
 from utils.cache import SampleRecord
@@ -293,7 +289,7 @@ def _start_cpu_only_workers(loader: DataLoader, num_workers: int):
 
 
 def _create_dataset(
-    model: SmolVLAEvalModel,
+    model: SmolVLACacheSource,
     metadata: LeRobotDatasetMetadata,
     *,
     video_backend: str | None,
@@ -309,9 +305,9 @@ def _create_dataset(
     )
     print(f"action-cache visual_keys={visual_keys}", flush=True)
     return LeRobotDataset(
-        model.dataset_repo_id,
-        root=model.dataset_root,
-        revision=model.dataset_revision,
+        metadata.repo_id,
+        root=metadata.root,
+        revision=metadata.revision,
         delta_timestamps=action_delta_timestamps(
             model.action_key,
             model.config.chunk_size,
@@ -415,53 +411,37 @@ def _as_numpy(value: Any) -> np.ndarray:
 
 
 def _prepare_observation_batch(
-    model: SmolVLAEvalModel,
+    model: SmolVLACacheSource,
     raw_batch: dict[str, Any],
-) -> tuple[list[int], EvalObservation, jax.Array]:
+) -> tuple[list[int], dict[str, jax.Array], jax.Array]:
     dataset_indices = [
         int(index) for index in _as_numpy(raw_batch.pop(_DATASET_INDEX_KEY)).reshape(-1)
     ]
-    image_keys = model.image_keys_for_sample(raw_batch)
     prepared = prepare_lerobot_batch(
         raw_batch,
         model.preprocessor,
         model.config,
         action_key=model.action_key,
     )
-    observation = EvalObservation(
-        images=prepared["images"],
-        image_masks=prepared["image_masks"],
-        language_tokens=prepared["language_tokens"],
-        language_masks=prepared["language_masks"],
-        state=prepared["state"],
-        image_keys=image_keys,
-    )
-    return dataset_indices, observation, jnp.asarray(prepared["actions"], dtype=jnp.float32)
+    actions = jnp.asarray(prepared.pop("actions"), dtype=jnp.float32)
+    prepared.pop("action_is_pad", None)
+    return dataset_indices, prepared, actions
 
 
-def _pad_observation_batch(observation: EvalObservation, target_batch: int) -> EvalObservation:
-    current = int(observation.state.shape[0])
+def _pad_observation_batch(
+    observation: dict[str, jax.Array], target_batch: int
+) -> dict[str, jax.Array]:
+    current = int(observation["state"].shape[0])
     if current == target_batch:
         return observation
     if current > target_batch:
         raise ValueError(f"Cannot pad observation batch of {current} down to {target_batch}.")
     pad = target_batch - current
 
-    def pad_array(value: Any) -> Any:
-        if value is None:
-            return None
-        array = jnp.asarray(value)
-        pad_width = [(0, pad)] + [(0, 0)] * (array.ndim - 1)
-        return jnp.pad(array, pad_width)
-
-    return EvalObservation(
-        images=pad_array(observation.images),
-        image_masks=pad_array(observation.image_masks),
-        language_tokens=pad_array(observation.language_tokens),
-        language_masks=pad_array(observation.language_masks),
-        state=pad_array(observation.state),
-        image_keys=observation.image_keys,
-    )
+    return {
+        key: jnp.pad(value, [(0, pad)] + [(0, 0)] * (value.ndim - 1))
+        for key, value in observation.items()
+    }
 
 
 def _pad_action_batch(actions: jax.Array, target_batch: int) -> jax.Array:
@@ -537,22 +517,20 @@ def prepare_cache(
     if drop_tail_action_chunks < 0:
         raise ValueError(f"drop_tail_action_chunks must be >= 0, got {drop_tail_action_chunks}.")
 
-    model = load_model(
+    metadata = LeRobotDatasetMetadata(
+        dataset_repo_id,
+        root=Path(dataset_root).expanduser() if dataset_root is not None else None,
+        revision=dataset_revision,
+    )
+    model = SmolVLACacheSource(
         checkpoint_dir,
-        dataset_repo_id=dataset_repo_id,
-        dataset_root=dataset_root,
-        dataset_revision=dataset_revision,
+        metadata=metadata,
         action_key=action_key,
         rename_map=rename_map,
         normalization_source=normalization_source,
         local_files_only=not allow_download,
     )
-    metadata = LeRobotDatasetMetadata(
-        model.dataset_repo_id,
-        root=model.dataset_root,
-        revision=model.dataset_revision,
-    )
-    action_horizon = int(model.action_horizon)
+    action_horizon = int(model.config.chunk_size)
     records, train_episodes, val_episodes = build_records(
         metadata,
         val_fraction=val_fraction,
@@ -565,9 +543,9 @@ def prepare_cache(
     )
     configuration = _configuration(
         checkpoint_dir=checkpoint_dir,
-        dataset_repo_id=model.dataset_repo_id,
-        dataset_root=model.dataset_root,
-        dataset_revision=model.dataset_revision,
+        dataset_repo_id=metadata.repo_id,
+        dataset_root=metadata.root,
+        dataset_revision=metadata.revision,
         action_key=model.action_key,
         rename_map=rename_map,
         normalization_source=normalization_source,
@@ -584,7 +562,7 @@ def prepare_cache(
     )
     digest = records_digest(records)
     manifest_path = cache_dir / MANIFEST_NAME
-    action_dim = model.action_dim
+    action_dim = model.config.action_dim
     state_dim = int(model.config.state_dim)
     drop_frames = int(drop_tail_action_chunks) * action_horizon
     if drop_frames > 0:
@@ -779,7 +757,7 @@ def prepare_cache(
             "predicted": predicted_actions,
             "x_base": x_base,
             "gt_action": gt_action_batch,
-            "state": observation_batch.state,
+            "state": observation_batch["state"],
             "noise": noise,
         }
     del loader_iterator
@@ -801,11 +779,19 @@ def build_parser() -> argparse.ArgumentParser:
             "dataset ground-truth actions, and normalized current robot state."
         ),
     )
-    add_eval_data_arguments(parser, required=True)
-    # FRS must stay in the base policy's normalized action/state space across
-    # every source dataset.  Individual dataset stats would make four
-    # incompatible cache spaces.
-    parser.set_defaults(normalization_source="checkpoint")
+    parser.add_argument("--checkpoint-dir", required=True, type=Path)
+    parser.add_argument("--dataset-repo-id", required=True)
+    parser.add_argument("--dataset-root", type=Path)
+    parser.add_argument("--dataset-revision")
+    parser.add_argument("--action-key")
+    parser.add_argument("--rename-map", help="JSON object overriding checkpoint observation renames")
+    parser.add_argument(
+        "--normalization-source",
+        choices=("checkpoint", "dataset"),
+        default="checkpoint",
+        help="Use checkpoint stats by default so all datasets share the policy's action and state space.",
+    )
+    parser.add_argument("--allow-download", action="store_true")
     parser.add_argument("--cache-dir", type=pathlib.Path, required=True)
     parser.add_argument("--model-sample-steps", type=int, default=10)
     parser.add_argument("--reverse-steps", type=int, default=50)
@@ -846,6 +832,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def prepare_from_cli_args(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
+    rename_map = None
+    if args.rename_map is not None:
+        parsed = json.loads(args.rename_map)
+        if not isinstance(parsed, dict):
+            raise ValueError("--rename-map must be a JSON object")
+        rename_map = {str(key): str(target) for key, target in parsed.items()}
     prepare_cache(
         checkpoint_dir=args.checkpoint_dir,
         cache_dir=args.cache_dir,
@@ -853,7 +845,7 @@ def prepare_from_cli_args(argv: Sequence[str] | None = None) -> None:
         dataset_root=args.dataset_root,
         dataset_revision=args.dataset_revision,
         action_key=args.action_key,
-        rename_map=parse_rename_map(args.rename_map),
+        rename_map=rename_map,
         normalization_source=args.normalization_source,
         allow_download=args.allow_download,
         model_sample_steps=args.model_sample_steps,

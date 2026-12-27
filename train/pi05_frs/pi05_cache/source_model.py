@@ -1,17 +1,4 @@
-"""pi0.5 analogue of utils/source_model.py: build a prefix cache once per observation batch, then
-sample forward (t:1->0, like `Pi0.sample_actions`) and reverse-integrate (t:0->1, for FRS's
-action_cache) through the same flow-matching velocity field.
-
-Kept separate from utils/source_model.py (SmolVLA) rather than branching that file, because
-importing it would pull in `modalities_eval.utils`/`lerobot.policies.smolvla_jax` -- exactly the
-coupling pi0.5's own code avoids (see src/lerobot/policies/pi05_jax/README.md). The two share
-only the base-model-agnostic pieces: `utils/integration.py`'s reverse ODE solvers and
-`utils/flow_matching.py`'s deterministic_noise/inversion_mse.
-
-UNTESTED, like the rest of pi05_jax (see its README.md): the caching/jit pattern below follows
-`lerobot.policies.pi05_jax.nnx_utils.module_jit`'s documented technique (split state outside jit,
-merge inside), but has not been run.
-"""
+"""Pi0.5 在同一批观测上复用前缀缓存，先从 t=1 采样到 t=0，再反向积分到 t=1。"""
 
 from __future__ import annotations
 

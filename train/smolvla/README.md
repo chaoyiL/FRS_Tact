@@ -11,11 +11,10 @@ and deployment still consume converted JAX checkpoints.
   pure-vision PyTorch training path.
 - `architecture.py`, `configuration.py`, `functional.py`, `modeling.py`,
   `preprocessing.py`, `rtc.py`, and `policy.py` are the JAX inference runtime
-  retained for FRS, deployment, and likelihood evaluation.
+  retained for FRS and deployment.
 - `checkpoint.py` and `validation.py` define the shared converted-checkpoint
   loading, publishing, and contract validation path.
-- `data.py` contains the LeRobot/JAX input helpers still used while preparing
-  FRS caches and running modality evaluation.
+- `cache_source.py` 加载冻结策略和归一化配置，`data.py` 将 LeRobot 样本转换成生成 FRS 动作缓存所需的批次。
 
 There is intentionally no direct JAX training entrypoint in this package. The
 supported source-policy training path is PyTorch; JAX is retained only for the
