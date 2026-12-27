@@ -1,7 +1,6 @@
 # 在已有 action cache 上验证；触觉 embedding cache 缺失时会按本配置自动生成。
-# 无 GRU、无历史窗。一次跑完四组对照：
-#   tactile / zero_tactile_tokens：纯 GT Flow Matching
-#   vla_direct / vla_tactile_direct：直接回归，不用流匹配
+# 两组使用相同的当前帧触觉输入，无 GRU 和历史窗。
+#   tactile 使用 GT Flow Matching，vla_tactile_direct 使用直接回归。
 #   uv run --no-sync python -m train.smolvla_frs.verify_gt_fm \
 #     --config train/smolvla_frs/configs/verify_gt_fm.yaml
 
@@ -30,7 +29,7 @@ model:
   tactile_embedding_dim: 512
   tactile_num_tokens: 4
   tactile_image_size: 224
-  # 验证对照关掉 state，避免 zero-token 仍能靠 state 降 MSE。
+  # 两组均只使用当前帧触觉作为条件。
   state_conditioning: false
 
 verify_training:

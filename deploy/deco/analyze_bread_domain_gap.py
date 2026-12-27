@@ -578,32 +578,16 @@ def main(output: Path, device_name: str) -> None:
             }
 
     policy = DECOPolicy(TORCHSCRIPT, device=device_name, verify_hash=True)
-    counterfactual = {"runs": {}}
+    replay_report = {"runs": {}}
     for run in real_runs:
         rows = []
-        episode = run["matched_episode"]
-        table = episode["table"]
-        for order, (real_row, ref_index) in enumerate(zip(run["rows"], run["matched_indices"])):
-            normal_images = [decode_cell(table[f"observation.images.camera{camera}"][int(ref_index)]) for camera in range(2)]
-            normal_state = episode["states"][int(ref_index)]
-            real_images = real_row["images"]
-            real_state = run["states"][order]
+        for order, real_row in enumerate(run["rows"]):
             seed = configured_seed + configured_warmups + order
-            combinations = {}
-            predictions = {}
-            for name, images, state in (
-                ("real_image_step0_proxy_state", real_images, real_state),
-                ("normal_image_normal_state", normal_images, normal_state),
-                ("real_image_normal_state", real_images, normal_state),
-                ("normal_image_step0_proxy_state", normal_images, real_state),
-            ):
-                delta_z, prediction = world_right_z_delta(
-                    policy, images, state, seed, real_row["env_obs"]
-                )
-                combinations[name] = delta_z
-                predictions[name] = prediction
+            delta_z, prediction = world_right_z_delta(
+                policy, real_row["images"], run["states"][order], seed, real_row["env_obs"]
+            )
             logged = np.asarray(run["chunks"][order]["selected_raw_actions"], dtype=np.float32)
-            replay = predictions["real_image_step0_proxy_state"][:24]
+            replay = prediction[:24]
             right_pose = np.concatenate(
                 [
                     real_row["env_obs"]["robot1_eef_pos"][-1],
@@ -618,48 +602,18 @@ def main(output: Path, device_name: str) -> None:
                 "left_gripper_mae_mm": float(np.abs(replay[:, 9] - logged[:, 9]).mean() * 1000.0),
                 "right_gripper_mae_mm": float(np.abs(replay[:, 19] - logged[:, 19]).mean() * 1000.0),
                 "composed_right_world_z_error_mm": float(
-                    combinations["real_image_step0_proxy_state"]
-                    - right_world_z_delta(logged, right_pose=right_pose)
+                    delta_z - right_world_z_delta(logged, right_pose=right_pose)
                 ),
             }
             rows.append(
                 {
                     "step": real_row["step"],
                     "seed": seed,
-                    "matched_episode": episode["episode"],
-                    "matched_frame": int(ref_index),
-                    "world_right_z24_mm": combinations,
+                    "predicted_right_world_z24_mm": delta_z,
                     "approximate_replay_errors": replay_errors,
-                    "visual_replacement_effect_mm": combinations["normal_image_step0_proxy_state"] - combinations["real_image_step0_proxy_state"],
-                    "state_replacement_effect_mm": combinations["real_image_normal_state"] - combinations["real_image_step0_proxy_state"],
                 }
             )
-        counterfactual["runs"][run["name"]] = rows
-
-    grasp_transition_rows = []
-    for run in real_runs:
-        widths = np.asarray(
-            [float(row["env_obs"]["robot1_gripper_width"][-1, 0]) for row in run["rows"]]
-        )
-        close_index = int(np.flatnonzero(widths <= 0.075)[0])
-        selected = sorted({close_index, min(len(widths) - 1, close_index + 1)})
-        for index in selected:
-            row = counterfactual["runs"][run["name"]][index]
-            grasp_transition_rows.append({"run": run["name"], **row})
-    counterfactual["grasp_transition_summary"] = {
-        "selection": "first observation at right gripper <= 0.075 m and its successor",
-        "rows": grasp_transition_rows,
-        "visual_replacement_effect_mm": {
-            "mean": float(np.mean([row["visual_replacement_effect_mm"] for row in grasp_transition_rows])),
-            "median": float(np.median([row["visual_replacement_effect_mm"] for row in grasp_transition_rows])),
-            "positive_fraction": float(np.mean([row["visual_replacement_effect_mm"] > 0 for row in grasp_transition_rows])),
-        },
-        "state_replacement_effect_mm": {
-            "mean": float(np.mean([row["state_replacement_effect_mm"] for row in grasp_transition_rows])),
-            "median": float(np.median([row["state_replacement_effect_mm"] for row in grasp_transition_rows])),
-            "positive_fraction": float(np.mean([row["state_replacement_effect_mm"] > 0 for row in grasp_transition_rows])),
-        },
-    }
+        replay_report["runs"][run["name"]] = rows
 
     # Per-frame CSV: real and reference basic metrics plus real OOD columns.
     visual_offsets = {label: index for index, label in enumerate(real_labels)}
@@ -867,34 +821,6 @@ def main(output: Path, device_name: str) -> None:
     fig.savefig(output / "phase_distance_heatmap.png", dpi=180)
     plt.close(fig)
 
-    # Counterfactual action sensitivity.
-    fig, axes = plt.subplots(2, 1, figsize=(13, 8), constrained_layout=True)
-    keys = (
-        ("real_image_step0_proxy_state", "real image + step0-proxy state", "#e45756"),
-        ("normal_image_step0_proxy_state", "normal image + step0-proxy state", "#4c78a8"),
-        ("real_image_normal_state", "real image + normal state", "#f2cf5b"),
-        ("normal_image_normal_state", "normal image + normal state", "#72b7b2"),
-    )
-    for axis, run in zip(axes, real_runs):
-        rows = counterfactual["runs"][run["name"]]
-        steps = [row["step"] for row in rows]
-        for key, label, color in keys:
-            axis.plot(steps, [row["world_right_z24_mm"][key] for row in rows], "o-", label=label, color=color)
-        axis.axhline(0.0, color="black", lw=1)
-        axis.set_title(run["name"])
-        axis.set_ylabel("predicted open-loop right world-z / 24 actions [mm]")
-        axis.grid(alpha=.2)
-        axis.text(
-            .01, .03,
-            "Sensitivity probe only: hybrid image/state pairs are non-physical; not executed motion.",
-            transform=axis.transAxes, fontsize=8,
-            bbox={"facecolor": "white", "alpha": .75, "edgecolor": "none"},
-        )
-    axes[-1].set_xlabel("deployment control step")
-    axes[0].legend(ncol=2, fontsize=8)
-    fig.savefig(output / "counterfactual_action.png", dpi=180)
-    plt.close(fig)
-
     # Matched frame contact sheet: up to four evenly spaced observations per run.
     fig, axes = plt.subplots(8, 4, figsize=(12, 21))
     for block, run in enumerate(real_runs):
@@ -925,12 +851,11 @@ def main(output: Path, device_name: str) -> None:
             "visual_encoder": "Bread fine-tuned ResNet34 img_head GAP, per-camera L2 normalized",
             "visual_knn_k": 5,
             "state_std_floor": 1e-4,
-            "counterfactual_prefix_steps": 24,
+            "replay_prefix_steps": 24,
             "reference_baseline_stride": 24,
             "phase_match_max_reference_step": 48,
             "seed_assumption": "current deploy YAML; run-specific config was not persisted",
             "statistics_warning": "descriptive effects from 2 episodes and 2 runs; frame percentiles are not independent-sample significance",
-            "counterfactual_warning": "hybrid image/state pairs are sensitivity probes, not physically valid closed-loop trajectories",
         },
         "inputs": {
             "checkpoint": str(CHECKPOINT),
@@ -958,7 +883,7 @@ def main(output: Path, device_name: str) -> None:
         "state": state_report,
         "basic_visual": basic_summary,
         "model_visual": visual,
-        "counterfactual_action": counterfactual,
+        "action_replay": replay_report,
     }
     (output / "summary.json").write_text(json.dumps(json_ready(report), indent=2) + "\n")
     print(json.dumps(json_ready({
@@ -968,7 +893,7 @@ def main(output: Path, device_name: str) -> None:
         "model_visual": visual,
         "approximate_replay_max_right_translation_mae_mm": max(
             row["approximate_replay_errors"]["right_translation_mae_mm"]
-            for rows in counterfactual["runs"].values() for row in rows
+            for rows in replay_report["runs"].values() for row in rows
         ),
         "output": str(output),
     }), indent=2))

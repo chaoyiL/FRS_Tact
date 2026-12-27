@@ -191,11 +191,8 @@ dataset sample 中它们被解码为 unit-space float32 `[4, 3, H, W]`，batch
 `preprocessed` backend 会明确报错
 `Stage2 currently requires --dataset-format lerobot-v21`，不会静默丢弃触觉输入。
 
-每个 train-subset 与 unseen validation 集、每个 validation noise seed 都记录三组
-loss 和 velocity MAE：正常触觉、临时将所有 tactile gate 置零的
-`tactile_disabled`、以及按 batch 确定性 roll 的 `shuffled_tactile`。gate
-在 forward 后恢复，shuffle 不消耗正常验证 RNG；best checkpoint 和 early
-stopping 始终只使用正常的 unseen loss。
+train-subset 与 unseen validation 集分别按多个 validation noise seed 记录
+loss 和 velocity MAE；best checkpoint 和 early stopping 使用 unseen loss。
 
 ### RTX PRO 6000 单卡服务器全流程
 

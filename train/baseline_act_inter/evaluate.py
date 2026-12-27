@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-import numpy as np
 import torch
 from train.baseline_act_inter.action_cache import ActionCache
 from train.baseline_act_inter.checkpoint import load_decoder_checkpoint
@@ -35,59 +34,14 @@ def _inverse_quantile(values: torch.Tensor, low: torch.Tensor, high: torch.Tenso
     return low + (values + 1.0) * 0.5 * (high - low + 1e-6)
 
 
-def _cross_episode_order(episodes: torch.Tensor) -> torch.Tensor:
-    """Return a deterministic complete permutation whose donors are from other episodes."""
-    if episodes.ndim != 1:
-        raise ValueError("episode indices must be one-dimensional")
-    episode_values = episodes.detach().cpu().tolist()
-    if not episode_values:
-        raise ValueError("cross-episode tactile permutation is impossible for this evaluation split")
-    targets = sorted(range(len(episode_values)), key=lambda index: (episode_values[index], index))
-    largest_group = max(episode_values.count(episode) for episode in set(episode_values))
-    if largest_group > len(episode_values) - largest_group:
-        raise ValueError("cross-episode tactile permutation is impossible for this evaluation split")
-    sources = targets[largest_group:] + targets[:largest_group]
-    order = torch.empty(len(episode_values), dtype=torch.int64, device=episodes.device)
-    order[torch.tensor(targets, device=episodes.device)] = torch.tensor(sources, device=episodes.device)
-    if torch.any(episodes[order] == episodes):
-        raise ValueError("cross-episode tactile permutation is impossible for this evaluation split")
-    return order
-
-
-def _episode_shuffle(tactile: torch.Tensor, episodes: torch.Tensor) -> torch.Tensor:
-    """Apply a strict complete cross-episode permutation to tactile rows."""
-    if tactile.shape[0] != episodes.shape[0]:
-        raise ValueError("tactile rows and episode indices must have the same length")
-    order = _cross_episode_order(episodes.to(tactile.device))
-    return tactile[order]
-
-
-def _tactile_donor_lookup(loader: Any) -> tuple[dict[int, int], Any]:
-    """Plan global donors from cache indices while keeping tactile tokens on disk."""
-    dataset = getattr(loader, "dataset", None)
-    action_cache = getattr(dataset, "action_cache", None)
-    tactile_cache = getattr(dataset, "tactile_cache", None)
-    rows = getattr(dataset, "rows", None)
-    if action_cache is None or tactile_cache is None or rows is None:
-        raise ValueError("shuffled tactile evaluation requires a cache-backed evaluation dataset")
-    rows_array = np.asarray(rows, dtype=np.int64)
-    episodes = np.asarray(action_cache.episode_indices[rows_array], dtype=np.int64)
-    frames = np.asarray(action_cache.dataset_indices[rows_array], dtype=np.int64)
-    if len(set(frames.tolist())) != len(frames):
-        raise ValueError("evaluation dataset contains duplicate frame indices")
-    order = _cross_episode_order(torch.from_numpy(episodes)).cpu().numpy()
-    return {int(frame): int(source) for frame, source in zip(frames, order, strict=True)}, dataset
-
-
 @torch.no_grad()
 def evaluate_decoder(
-    model: torch.nn.Module, loader: Any, norm_stats: Mapping[str, Any], *, shuffle_tactile: bool = False
+    model: torch.nn.Module, loader: Any, norm_stats: Mapping[str, Any]
 ) -> dict[str, float]:
     """Evaluate masked normalized and inverse-quantile physical action metrics."""
-    donor_lookup, donor_cache = _tactile_donor_lookup(loader) if shuffle_tactile else ({}, None)
     was_training = model.training
     model.eval()
-    totals = {name: 0.0 for name in ("decoder_smooth_l1", "coarse_smooth_l1", "decoder_mse", "coarse_mse", "delta_sq", "physical_abs", "physical_sq", "shuffled_decoder_mse")}
+    totals = {name: 0.0 for name in ("decoder_smooth_l1", "coarse_smooth_l1", "decoder_mse", "coarse_mse", "delta_sq", "physical_abs", "physical_sq")}
     gripper_totals: dict[int, float] = {}
     count = physical_count = gripper_count = 0
     try:
@@ -122,15 +76,6 @@ def evaluate_decoder(
                 (error[..., index].abs() * valid).sum().item()
             )
         count += elements; physical_count += elements; gripper_count += int(gripper_valid)
-        if shuffle_tactile:
-            try:
-                donor_frames = [donor_lookup[int(frame)] for frame in batch["dataset_index"].tolist()]
-            except KeyError as exc:
-                raise ValueError("evaluation batch contains a frame outside the donor plan") from exc
-            donor_tokens = np.stack([donor_cache[position]["tactile"].numpy() for position in donor_frames])
-            shuffled_tactile = torch.from_numpy(donor_tokens).to(device=device, dtype=torch.float32)
-            shuffled = model.decode(coarse, shuffled_tactile, state=state)
-            totals["shuffled_decoder_mse"] += float(((shuffled - target).square() * expanded).sum().item())
     if was_training:
         model.train()
     if count == 0:
@@ -146,8 +91,6 @@ def evaluate_decoder(
     }
     result.update({f"normalized_gripper_mae_{index}": total / gripper_count for index, total in gripper_totals.items()})
     result["relative_mse_reduction"] = 0.0 if result["coarse_mse"] == 0.0 else (result["coarse_mse"] - result["decoder_mse"]) / result["coarse_mse"]
-    if shuffle_tactile:
-        result["shuffled_decoder_mse"] = totals["shuffled_decoder_mse"] / count
     return result
 
 
@@ -173,7 +116,6 @@ def main() -> None:
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--split", choices=("validation", "test"))
-    parser.add_argument("--shuffle-tactile", action="store_true", default=None)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     config = load_config(args.config)
@@ -181,7 +123,6 @@ def main() -> None:
     split = args.split or evaluation.split
     checkpoint = args.checkpoint or (Path(config.decoder.output) / "best.pt")
     output = args.output if args.output is not None else evaluation.output
-    shuffle = evaluation.shuffle_tactile if args.shuffle_tactile is None else args.shuffle_tactile
     action = ActionCache.open(config.cache.action_root)
     tactile = TactileEmbeddingCache.open(
         config.cache.tactile_root,
@@ -191,7 +132,7 @@ def main() -> None:
     loader = make_loader(BaselineCacheDataset(action, tactile, split), batch_size=evaluation.batch_size, shuffle=False, seed=config.decoder.seed, workers=config.decoder.workers, pin_memory=config.decoder.pin_memory)
     model, _ = load_decoder_checkpoint(checkpoint, map_location=config.decoder.device)
     model.to(config.decoder.device)
-    metrics = evaluate_decoder(model, loader, _load_norm_stats(config), shuffle_tactile=shuffle)
+    metrics = evaluate_decoder(model, loader, _load_norm_stats(config))
     if output is not None:
         write_metrics(metrics, output)
     print(json.dumps(metrics, sort_keys=True))

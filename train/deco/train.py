@@ -5,7 +5,7 @@ import math
 import os
 import random
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -818,30 +818,6 @@ def average_validation_metrics(records: list[dict]) -> dict:
     }
 
 
-@contextmanager
-def temporarily_zero_tactile_gates(model, enabled: bool):
-    if not enabled:
-        yield
-        return
-    raw_model = model.module if isinstance(model, DDP) else model
-    gates = [
-        parameter for name, parameter in raw_model.named_parameters()
-        if name.endswith(".tactile_gate")
-    ]
-    if not gates:
-        raise ValueError("tactile-disabled validation found no tactile gates")
-    saved = [gate.detach().clone() for gate in gates]
-    try:
-        with torch.no_grad():
-            for gate in gates:
-                gate.zero_()
-        yield
-    finally:
-        with torch.no_grad():
-            for gate, value in zip(gates, saved):
-                gate.copy_(value)
-
-
 def run_epoch(
     model,
     loader,
@@ -867,14 +843,7 @@ def run_epoch(
     augmentation_config=None,
     stage=1,
     stage2_parameter_report=None,
-    tactile_ablation=None,
 ):
-    if tactile_ablation not in (None, "disabled", "shuffled"):
-        raise ValueError(f"Unknown tactile ablation: {tactile_ablation!r}")
-    if tactile_ablation is not None and (train or stage != 2):
-        raise ValueError(
-            "Tactile ablations are only valid for Stage2 validation"
-        )
     model.train(train)
     raw_model = model.module if isinstance(model, DDP) else model
     if train and (backbone_bn_eval or stage == 2):
@@ -906,12 +875,6 @@ def run_epoch(
                         (224, 224),
                     )
                 actions = batch["action"].to(device, non_blocking=True)
-                if tactile_ablation == "shuffled" and tactile_images.shape[0] > 1:
-                    shift = 1 + (
-                        (validation_seed + batch_index - 1)
-                        % (tactile_images.shape[0] - 1)
-                    )
-                    tactile_images = torch.roll(tactile_images, shift, dims=0)
                 is_pad = batch["is_pad"].to(device, non_blocking=True)
                 task_index = (
                     batch["task_index"].to(device, non_blocking=True)
@@ -967,14 +930,11 @@ def run_epoch(
                         )
                     else:
                         if stage == 2:
-                            with temporarily_zero_tactile_gates(
-                                model, tactile_ablation == "disabled"
-                            ):
-                                prediction = model(
-                                    *camera_images, obs=observation,
-                                    task_idx=task_index, training=False,
-                                    tactile_images=tactile_images,
-                                )
+                            prediction = model(
+                                *camera_images, obs=observation,
+                                task_idx=task_index, training=False,
+                                tactile_images=tactile_images,
+                            )
                         else:
                             prediction = model(
                                 *camera_images, obs=observation,
@@ -1829,62 +1789,38 @@ def main(argv=None):
         )
         sync_model_buffers(raw_model, world_size)
         validation_metrics = {}
-        validation_ablation_metrics = {}
         for validation_name, validation_loader in (
             ("train", train_subset_val_loader),
             ("unseen", val_loader),
         ):
-            ablation_modes = (("normal", None),)
-            if args.stage == 2:
-                ablation_modes += (
-                    ("tactile_disabled", "disabled"),
-                    ("shuffled_tactile", "shuffled"),
-                )
-            validation_records = {name: [] for name, _ in ablation_modes}
+            validation_records = []
             for seed_index in range(args.validation_noise_seeds):
                 validation_noise_seed = (
                     args.validation_seed + seed_index * 100_003
                 )
-                for ablation_name, tactile_ablation in ablation_modes:
-                    seed_metrics, _ = run_epoch(
-                        model=raw_model,
-                        loader=validation_loader,
-                        device=device,
-                        optimizer=None,
-                        scheduler=None,
-                        scaler=scaler,
-                        observation_index=observation_index,
-                        image_size=args.image_size,
-                        use_task_condition=args.use_task_condition,
-                        train=False,
-                        world_size=world_size,
-                        validation_seed=validation_noise_seed,
-                        rank=rank,
-                        stage=args.stage,
-                        tactile_ablation=tactile_ablation,
-                    )
-                    validation_records[ablation_name].append(seed_metrics)
+                seed_metrics, _ = run_epoch(
+                    model=raw_model,
+                    loader=validation_loader,
+                    device=device,
+                    optimizer=None,
+                    scheduler=None,
+                    scaler=scaler,
+                    observation_index=observation_index,
+                    image_size=args.image_size,
+                    use_task_condition=args.use_task_condition,
+                    train=False,
+                    world_size=world_size,
+                    validation_seed=validation_noise_seed,
+                    rank=rank,
+                    stage=args.stage,
+                )
+                validation_records.append(seed_metrics)
             validation_metrics[validation_name] = average_validation_metrics(
-                validation_records["normal"]
+                validation_records
             )
-            if args.stage == 2:
-                validation_ablation_metrics[validation_name] = {
-                    name: average_validation_metrics(records)
-                    for name, records in validation_records.items()
-                    if name != "normal"
-                }
         val_train_metrics = validation_metrics["train"]
         val_unseen_metrics = validation_metrics["unseen"]
-        ablation_record = {}
         all_validation_metrics = [val_train_metrics, val_unseen_metrics]
-        if args.stage == 2:
-            ablation_record = {
-                "val_train_tactile_disabled": validation_ablation_metrics["train"]["tactile_disabled"],
-                "val_train_shuffled_tactile": validation_ablation_metrics["train"]["shuffled_tactile"],
-                "val_unseen_tactile_disabled": validation_ablation_metrics["unseen"]["tactile_disabled"],
-                "val_unseen_shuffled_tactile": validation_ablation_metrics["unseen"]["shuffled_tactile"],
-            }
-            all_validation_metrics.extend(ablation_record.values())
         if not all(
             math.isfinite(metrics["loss"])
             for metrics in all_validation_metrics
@@ -1932,7 +1868,6 @@ def main(argv=None):
                 "backbone_frozen": backbone_frozen,
                 "elapsed_seconds": time.monotonic() - started,
             }
-            record.update(ablation_record)
             metrics_logger.log_epoch(record)
             if wandb_logger is not None:
                 wandb_logger.log(record)
@@ -1951,11 +1886,6 @@ def main(argv=None):
                 "global_step": global_step,
             }
             checkpoint_stem = f"deco_stage{args.stage}"
-            if args.stage == 2:
-                checkpoint.update({
-                    f"{name}_loss": metrics["loss"]
-                    for name, metrics in ablation_record.items()
-                })
             if args.stage == 2:
                 stage2_metadata = {
                     **stage2_metadata,

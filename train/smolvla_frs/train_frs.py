@@ -1126,10 +1126,7 @@ def train_decoder(
             tactile_resnet_variables=tactile_resnet_variables,
         )
     else:
-        source_metadata = resume_metadata if resume_metadata is not None else init_metadata
-        assert source_metadata is not None
-        ckpt_config = DecoderConfig(**source_metadata["decoder_config"])
-        if dataclasses_asdict_mismatch := _config_diff(ckpt_config, decoder_config):
+        if dataclasses_asdict_mismatch := _config_diff(model.config, decoder_config):
             if init_metadata is not None:
                 raise ValueError(
                     "init_from decoder config differs from this run: "

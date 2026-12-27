@@ -50,7 +50,6 @@ decoder:
 evaluation:
   batch_size: 256
   output: null
-  shuffle_tactile: true
   split: test
 source:
   action_expert_variant: gemma_300m_lora

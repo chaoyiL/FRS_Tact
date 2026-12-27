@@ -12,19 +12,8 @@ from typing import Any, Literal
 
 import yaml
 
-RunName = Literal["tactile", "zero_tactile_tokens", "vla_direct", "vla_tactile_direct"]
-RUN_NAMES: tuple[RunName, ...] = (
-    "tactile",
-    "zero_tactile_tokens",
-    "vla_direct",
-    "vla_tactile_direct",
-)
-RUN_SPECS: dict[RunName, dict[str, bool]] = {
-    "tactile": {"use_flow_matching": True, "zero_tactile_tokens": False},
-    "zero_tactile_tokens": {"use_flow_matching": True, "zero_tactile_tokens": True},
-    "vla_direct": {"use_flow_matching": False, "zero_tactile_tokens": True},
-    "vla_tactile_direct": {"use_flow_matching": False, "zero_tactile_tokens": False},
-}
+RunName = Literal["tactile", "vla_tactile_direct"]
+RUN_NAMES: tuple[RunName, ...] = ("tactile", "vla_tactile_direct")
 DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "verify_gt_fm.yaml"
 HISTORY_FIELDS = (
     "epoch",
@@ -117,23 +106,6 @@ def relative_reduction(mse_frs_gt: float, mse_vla_gt: float) -> float:
     if baseline == 0.0:
         return 0.0
     return (baseline - float(mse_frs_gt)) / baseline
-
-
-def summarize_comparison(run_metrics: Mapping[str, Mapping[str, float]]) -> dict[str, Any]:
-    """Combine run metrics and tactile-vs-control reduction gaps."""
-
-    summary: dict[str, Any] = {name: dict(metrics) for name, metrics in run_metrics.items()}
-    if "tactile" in run_metrics and "zero_tactile_tokens" in run_metrics:
-        gap = float(run_metrics["tactile"]["relative_reduction"]) - float(
-            run_metrics["zero_tactile_tokens"]["relative_reduction"]
-        )
-        summary["reduction_gap"] = gap
-        summary["reduction_gap_fm"] = gap
-    if "vla_tactile_direct" in run_metrics and "vla_direct" in run_metrics:
-        summary["reduction_gap_direct"] = float(
-            run_metrics["vla_tactile_direct"]["relative_reduction"]
-        ) - float(run_metrics["vla_direct"]["relative_reduction"])
-    return summary
 
 
 def format_run_line(name: str, metrics: Mapping[str, float]) -> str:
@@ -306,8 +278,10 @@ def train_one_run(
         resolve_peak_learning_rate,
     )
 
+    if run_name not in RUN_NAMES:
+        raise ValueError(f"unknown run {run_name!r}; expected one of {RUN_NAMES}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    spec = RUN_SPECS[run_name]
+    use_flow_matching = run_name == "tactile"
     action_horizon = int(pairs.manifest["action_horizon"])
     decoder_config = DecoderConfig(
         action_dim=int(pairs.manifest["action_dim"]),
@@ -324,8 +298,7 @@ def train_one_run(
         state_conditioning=False,
         tactile_encoder_trainable=False,
         use_gru=False,
-        zero_tactile_tokens=spec["zero_tactile_tokens"],
-        use_flow_matching=spec["use_flow_matching"],
+        use_flow_matching=use_flow_matching,
     )
     model = TactileConditionedFlowDecoder(decoder_config, rngs=nnx.Rngs(seed))
     train_samples = len(pairs.indices("train"))
@@ -346,13 +319,12 @@ def train_one_run(
         min_learning_rate_ratio=min_lr_ratio,
         cosine_decay=cosine_decay,
     )
-    train_step = nnx.jit(_fm_train_step if spec["use_flow_matching"] else _direct_train_step)
+    train_step = nnx.jit(_fm_train_step if use_flow_matching else _direct_train_step)
     history_path = output_dir / "history.csv"
     best_metrics: dict[str, float] | None = None
     print(
         f"run={run_name} samples_train={train_samples} "
         f"samples_val={len(pairs.indices('val'))} "
-        f"zero_tactile_tokens={decoder_config.zero_tactile_tokens} "
         f"use_gru={decoder_config.use_gru} "
         f"use_flow_matching={decoder_config.use_flow_matching}",
         flush=True,
@@ -374,7 +346,7 @@ def train_one_run(
             ) in enumerate(
                 conditioner.batches("train", batch_size=batch_size, shuffle=True, seed=seed + epoch)
             ):
-                action_input = x_base_np if spec["use_flow_matching"] else predicted_np
+                action_input = x_base_np if use_flow_matching else predicted_np
                 loss = train_step(
                     model,
                     optimizer,
@@ -400,7 +372,7 @@ def train_one_run(
                 batch_size=batch_size,
                 num_steps=decode_steps,
                 solver=decode_solver,
-                use_flow_matching=spec["use_flow_matching"],
+                use_flow_matching=use_flow_matching,
             )
             row = {
                 "epoch": epoch,
@@ -425,9 +397,8 @@ def train_one_run(
             run_metadata = {
                 **dict(extra_metadata),
                 "run_name": run_name,
-                "loss": "fm_gt" if spec["use_flow_matching"] else "direct_mse",
-                "use_flow_matching": spec["use_flow_matching"],
-                "zero_tactile_tokens": spec["zero_tactile_tokens"],
+                "loss": "fm_gt" if use_flow_matching else "direct_mse",
+                "use_flow_matching": use_flow_matching,
             }
             save_checkpoint(
                 output_dir / "last",
@@ -533,8 +504,6 @@ def verify_from_config(config: Mapping[str, Any], *, runs: Sequence[RunName] = R
     run_metrics: dict[str, dict[str, float]] = {}
     try:
         for run_name in runs:
-            if run_name not in RUN_NAMES:
-                raise ValueError(f"unknown run {run_name!r}; expected one of {RUN_NAMES}")
             run_metrics[run_name] = train_one_run(
                 run_name=run_name,
                 output_dir=output_root / run_name,
@@ -543,27 +512,18 @@ def verify_from_config(config: Mapping[str, Any], *, runs: Sequence[RunName] = R
     finally:
         conditioner.close()
 
-    summary = summarize_comparison(run_metrics)
-    atomic_write_json(output_root / "metrics.json", summary)
+    atomic_write_json(output_root / "metrics.json", run_metrics)
     for name, metrics in run_metrics.items():
         print(format_run_line(name, metrics), flush=True)
-    if "reduction_gap" in summary:
-        print(f"reduction_gap_fm={100.0 * float(summary['reduction_gap']):.2f}%", flush=True)
-    if "reduction_gap_direct" in summary:
-        print(
-            f"reduction_gap_direct={100.0 * float(summary['reduction_gap_direct']):.2f}%",
-            flush=True,
-        )
     print(f"metrics={output_root / 'metrics.json'}", flush=True)
-    return summary
+    return run_metrics
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Train no-GRU current-frame FRS controls: GT Flow Matching "
-            "(tactile / zero tokens) and direct VLA-action regression "
-            "(VLA only / VLA+tactile). Report MSE reduction vs VLA."
+            "Compare GT Flow Matching and direct VLA-action regression with the same "
+            "current-frame tactile input. Report MSE reduction vs VLA."
         )
     )
     parser.add_argument("--config", type=pathlib.Path, default=DEFAULT_CONFIG)
@@ -572,7 +532,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=RUN_NAMES,
         action="append",
         dest="runs",
-        help="Train only this run. Repeat to select a subset. Default: all four runs.",
+        help="Train only this run. Repeat to select a subset. Default: both runs.",
     )
     return parser
 

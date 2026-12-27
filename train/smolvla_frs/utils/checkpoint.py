@@ -143,6 +143,9 @@ def load_checkpoint(directory: pathlib.Path) -> tuple[TactileConditionedFlowDeco
         raise ValueError(
             "Gate-conditioned FRS checkpoints are incompatible with decoder input v2; retrain the model."
         )
+    # Earlier checkpoints always serialized this flag, even for standard runs.
+    if raw_config.pop("zero_tactile_tokens", False):
+        raise ValueError("Cannot load a checkpoint trained with disabled tactile tokens.")
     config = DecoderConfig(**raw_config)
     model = TactileConditionedFlowDecoder(config, rngs=nnx.Rngs(0))
     state, flat_template = _flat_parameter_state(model)

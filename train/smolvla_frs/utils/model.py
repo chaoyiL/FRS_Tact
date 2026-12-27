@@ -64,7 +64,6 @@ class DecoderConfig:
     tactile_image_size: int = 224
     tactile_encode_microbatch_size: int = 8
     use_gru: bool = True
-    zero_tactile_tokens: bool = False
     use_flow_matching: bool = True
 
     def __post_init__(self) -> None:
@@ -404,8 +403,6 @@ class TactileConditionedFlowDecoder(nnx.Module):
         """Return tactile tokens with an optional normalized-current-state token."""
 
         tactile = self.encode_tactile_condition(tactile_seq)
-        if self.config.zero_tactile_tokens:
-            tactile = jnp.zeros_like(tactile)
         if not self.config.state_conditioning:
             return tactile
         if state is None:

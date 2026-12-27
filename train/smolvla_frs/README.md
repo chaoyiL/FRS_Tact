@@ -11,9 +11,10 @@ bash train/smolvla_frs/scripts/start_frs_train.sh
 Pass another YAML as the first argument when needed. The default is
 `train/smolvla_frs/configs/train_frs.yaml`.
 
-The launcher keeps shared SmolVLA checkpoint merge and tactile embedding precomputation in
-`tools/`, then runs the FRS-owned reverse-solver check, action-cache preparation, and trainer
-through `python -m train.smolvla_frs.<module>`.
+启动脚本先用 `tools/merge_smolvla_peft_to_jax.py` 合并权重，再检查反向积分、
+准备触觉与动作缓存并训练。动作缓存通过 `train.smolvla.cache_source` 加载冻结策略，
+与部署端复用 `utils.source_flow` 的反向积分。独立验证入口 `verify_gt_fm` 在相同的
+当前帧触觉输入下对比 GT Flow Matching 与直接回归。
 
 ## Direct training
 

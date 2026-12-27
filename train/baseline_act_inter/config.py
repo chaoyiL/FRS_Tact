@@ -282,11 +282,12 @@ class DecoderTrainConfig:
 class EvaluationConfig:
     split: str = "test"
     batch_size: int = 256
-    shuffle_tactile: bool = True
     output: Path | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any], *, default_batch_size: int) -> "EvaluationConfig":
+        if "shuffle_tactile" in raw:
+            raise ValueError("evaluation.shuffle_tactile is no longer supported; remove it from the configuration.")
         split = _string(raw.get("split", "test"), "evaluation.split")
         if split not in {"validation", "test"}:
             raise ValueError("evaluation.split must be validation or test.")
@@ -294,7 +295,6 @@ class EvaluationConfig:
         return cls(
             split=split,
             batch_size=_positive_integer(raw.get("batch_size", default_batch_size), "evaluation.batch_size"),
-            shuffle_tactile=_boolean(raw.get("shuffle_tactile", True), "evaluation.shuffle_tactile"),
             output=None if output is None else _path(output, "evaluation.output"),
         )
 

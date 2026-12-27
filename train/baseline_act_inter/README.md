@@ -71,7 +71,7 @@ train/baseline_act_inter/.venv/bin/python -m train.baseline_act_inter.evaluate \
   --split test --output /tmp/baseline_metrics.json
 ```
 
-评估使用同一 FireFlow 解码；报告原 VLA／修正动作误差、相对 MSE 改善、修正幅度、物理空间 MAE/RMSE、夹爪误差。可跨 episode 打乱整段触觉历史，保持当前 state 和 VLA 动作不变，检查触觉贡献。支持 JSON／CSV。
+评估使用同一 FireFlow 解码；报告原 VLA／修正动作误差、相对 MSE 改善、修正幅度、物理空间 MAE/RMSE、夹爪误差。支持 JSON／CSV。
 
 ## 格式迁移与验证
 
