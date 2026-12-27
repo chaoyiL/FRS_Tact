@@ -37,6 +37,7 @@ env/
 
 # Unit test / coverage
 .pytest_cache/
+tests/
 .coverage
 .coverage.*
 htmlcov/
