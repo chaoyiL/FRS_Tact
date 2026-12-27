@@ -1,23 +1,14 @@
 from __future__ import annotations
 
-# The eval directory is inserted below so this script also works when invoked by path.
-# ruff: noqa: E402
 import argparse
 import csv
 import os
 import pathlib
 import re
-import sys
 from collections.abc import Sequence
 
 import jax
 import numpy as np
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-EVAL_SCRIPTS = pathlib.Path(__file__).resolve().parent
-for path in (EVAL_SCRIPTS,):
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
 
 from modalities_eval.loglike_evaluate import (
     DEFAULT_HUTCHINSON_SAMPLES,

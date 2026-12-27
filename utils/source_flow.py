@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from train_smolvla.modeling import PrefixContext
+from train.smolvla.modeling import PrefixContext
 from utils.integration import euler_integrate_velocity
 from utils.integration import fireflow_integrate_velocity
 from utils.integration import slerpflow_integrate_velocity

@@ -71,7 +71,7 @@ for argument in "$@"; do
 done
 
 command=(
-    "${UV_BIN}" run --no-sync python "${PROJECT_ROOT}/deploy_smolvla/src/download_ckpt.py"
+    "${UV_BIN}" run --no-sync python "${PROJECT_ROOT}/deploy/smolvla/src/download_ckpt.py"
 )
 if ((minimal)); then
     command+=(--minimal)

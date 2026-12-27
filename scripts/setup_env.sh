@@ -6,27 +6,27 @@
 #   1. 不传参数：保持原有默认行为，同时安装以下两套环境：
 #      - SmolVLA/FRS 环境（仓库根目录的 pyproject.toml 和 uv.lock）；
 #      - 官方 LeRobot SmolVLA PyTorch 训练环境；
-#      - Pi0.5 部署环境（deploy_pi05/pyproject.toml 和 uv.lock）。
+#      - Pi0.5 部署环境（deploy/pi05/pyproject.toml 和 uv.lock）。
 #      此方式不会安装纯视觉 Pi0.5 训练环境。
 #
 #      bash scripts/setup_env.sh
 #
 #   2. --smolvla：安装两套互相隔离的 SmolVLA 环境，均使用 Python 3.12。
 #      FRS_Tact 根环境供以下内容共用：
-#      - train_smolvla_frs：SmolVLA-FRS 训练及缓存生成；
-#      - deploy_smolvla：SmolVLA 和 SmolVLA-FRS 部署；
+#      - train/smolvla_frs：SmolVLA-FRS 训练及缓存生成；
+#      - deploy/smolvla：SmolVLA 和 SmolVLA-FRS 部署；
 #      - 仓库根目录下依赖 SmolVLA/FRS 的下载、转换和检查工具。
-#      官方 LeRobot 环境只供 train_smolvla 的 PyTorch 纯视觉训练使用。
+#      官方 LeRobot 环境只供 train/smolvla 的 PyTorch 纯视觉训练使用。
 #
 #      bash scripts/setup_env.sh --smolvla
 #
 #   3. --pi05_deploy：只安装 Pi0.5 部署环境，使用 Python 3.12。
-#      该环境对应 deploy_pi05，供纯视觉 Pi0.5 和 Pi0.5-FRS 部署使用。
+#      该环境对应 deploy/pi05，供纯视觉 Pi0.5 和 Pi0.5-FRS 部署使用。
 #
 #      bash scripts/setup_env.sh --pi05_deploy
 #
 #   4. --pi05_train：安装两套职责分离的环境：
-#      - 纯视觉 Pi0.5 JAX 训练环境，使用 Python 3.11，对应 train_pi05；
+#      - 纯视觉 Pi0.5 JAX 训练环境，使用 Python 3.11，对应 train/pi05；
 #      - LeRobot 数据下载/转换环境，使用 Python 3.12，对应 data_tools。
 #      Pi0.5 训练项目不包含 AnyTouch 或触觉训练分支。download_data.sh 会自动
 #      使用 Python 3.12 数据环境，不会错误地调用 Python 3.11 训练环境。
@@ -34,7 +34,7 @@
 #      bash scripts/setup_env.sh --pi05_train
 #
 #   5. --pi05_frs_train：安装两套职责分离的 Python 3.12 环境：
-#      - Pi0.5 FRS 训练环境，对应 train_pi05_frs；
+#      - Pi0.5 FRS 训练环境，对应 train/pi05_frs；
 #      - LeRobot 数据下载/转换环境，对应 data_tools。
 #      两套环境都独立于纯视觉 Pi0.5 训练和 Pi0.5 部署。
 #
@@ -53,9 +53,9 @@
 #   普通路径：
 #     SmolVLA/FRS   <仓库根目录>/.venv
 #     SmolVLA Torch <仓库根目录>/.venv-smolvla-torch
-#     Pi0.5 部署    <仓库根目录>/deploy_pi05/.venv
-#     Pi0.5 训练    <仓库根目录>/train_pi05/.venv
-#     Pi0.5 FRS训练 <仓库根目录>/train_pi05_frs/.venv
+#     Pi0.5 部署    <仓库根目录>/deploy/pi05/.venv
+#     Pi0.5 训练    <仓库根目录>/train/pi05/.venv
+#     Pi0.5 FRS训练 <仓库根目录>/train/pi05_frs/.venv
 #     数据下载/转换 <仓库根目录>/data_tools/.venv
 #   当仓库位于 /workspace 下时：
 #     SmolVLA/FRS   /workspace/venvs/frs_tact
@@ -74,7 +74,7 @@ SMOLVLA_TORCH_VERSION="${SMOLVLA_TORCH_VERSION:-0.6.1}"
 SMOLVLA_TORCH_VERSION_PYTORCH="${SMOLVLA_TORCH_VERSION_PYTORCH:-2.7.1}"
 SMOLVLA_TORCH_VERSION_TORCHVISION="${SMOLVLA_TORCH_VERSION_TORCHVISION:-0.22.1}"
 SMOLVLA_TORCHCODEC_VERSION="${SMOLVLA_TORCHCODEC_VERSION:-0.5.0}"
-# train_pi05 的依赖约束与另外两套项目不同，因此固定使用独立的 Python 3.11 环境。
+# train/pi05 的依赖约束与另外两套项目不同，因此固定使用独立的 Python 3.11 环境。
 PI05_TRAIN_PYTHON_VERSION="3.11"
 ENV_FILE="${PROJECT_ROOT}/env_path"
 
@@ -96,20 +96,20 @@ if [[ "${PROJECT_ROOT}" == /workspace/* ]]; then
 else
     DEFAULT_VENV_DIR="${PROJECT_ROOT}/.venv"
     DEFAULT_SMOLVLA_TORCH_VENV_DIR="${PROJECT_ROOT}/.venv-smolvla-torch"
-    DEFAULT_PI05_VENV_DIR="${PROJECT_ROOT}/deploy_pi05/.venv"
-    DEFAULT_PI05_TRAIN_VENV_DIR="${PROJECT_ROOT}/train_pi05/.venv"
-    DEFAULT_PI05_FRS_TRAIN_VENV_DIR="${PROJECT_ROOT}/train_pi05_frs/.venv"
+    DEFAULT_PI05_VENV_DIR="${PROJECT_ROOT}/deploy/pi05/.venv"
+    DEFAULT_PI05_TRAIN_VENV_DIR="${PROJECT_ROOT}/train/pi05/.venv"
+    DEFAULT_PI05_FRS_TRAIN_VENV_DIR="${PROJECT_ROOT}/train/pi05_frs/.venv"
     DEFAULT_DATA_TOOLS_VENV_DIR="${PROJECT_ROOT}/data_tools/.venv"
     DEFAULT_UV_CACHE_DIR="${HOME}/.cache/uv"
     DEFAULT_STORAGE_ROOT="${PROJECT_ROOT}/.cache"
 fi
 VENV_DIR="${FRS_VENV_DIR:-${DEFAULT_VENV_DIR}}"
 SMOLVLA_TORCH_VENV_DIR="${SMOLVLA_TORCH_VENV_DIR:-${DEFAULT_SMOLVLA_TORCH_VENV_DIR}}"
-PI05_PROJECT_ROOT="${PROJECT_ROOT}/deploy_pi05"
+PI05_PROJECT_ROOT="${PROJECT_ROOT}/deploy/pi05"
 PI05_VENV_DIR="${PI05_VENV_DIR:-${DEFAULT_PI05_VENV_DIR}}"
-PI05_TRAIN_PROJECT_ROOT="${PROJECT_ROOT}/train_pi05"
+PI05_TRAIN_PROJECT_ROOT="${PROJECT_ROOT}/train/pi05"
 PI05_TRAIN_VENV_DIR="${PI05_TRAIN_VENV_DIR:-${DEFAULT_PI05_TRAIN_VENV_DIR}}"
-PI05_FRS_TRAIN_PROJECT_ROOT="${PROJECT_ROOT}/train_pi05_frs"
+PI05_FRS_TRAIN_PROJECT_ROOT="${PROJECT_ROOT}/train/pi05_frs"
 PI05_FRS_TRAIN_VENV_DIR="${PI05_FRS_TRAIN_VENV_DIR:-${DEFAULT_PI05_FRS_TRAIN_VENV_DIR}}"
 DATA_TOOLS_PROJECT_ROOT="${PROJECT_ROOT}/data_tools"
 DATA_TOOLS_VENV_DIR="${DATA_TOOLS_VENV_DIR:-${DEFAULT_DATA_TOOLS_VENV_DIR}}"
@@ -571,7 +571,7 @@ PY
 
 sync_pi05_environment() {
     log "Pi0.5 部署环境目录：${PI05_VENV_DIR}"
-    log "按照 deploy_pi05/uv.lock 同步独立 Pi0.5 环境"
+    log "按照 deploy/pi05/uv.lock 同步独立 Pi0.5 环境"
     UV_PROJECT_ENVIRONMENT="${PI05_VENV_DIR}" \
         "${UV_BIN}" sync --frozen --python "${PYTHON_VERSION}" \
         --project "${PI05_PROJECT_ROOT}"
@@ -580,7 +580,7 @@ sync_pi05_environment() {
 sync_pi05_train_environment() {
     log "Pi0.5 训练环境目录：${PI05_TRAIN_VENV_DIR}"
     log "同步纯视觉 Pi0.5 JAX 训练项目（显示详细下载进度）"
-    # train_pi05 当前没有要求预先存在 uv.lock；首次同步时允许 uv 解析并生成锁文件。
+    # train/pi05 当前没有要求预先存在 uv.lock；首次同步时允许 uv 解析并生成锁文件。
     # 网络较慢时增加读取超时和重试次数；FRS_PYPI_MIRROR 可临时指定 PyPI 镜像，
     # 例如 https://pypi.tuna.tsinghua.edu.cn/simple。
     (
@@ -604,7 +604,7 @@ sync_pi05_train_environment() {
 
 sync_pi05_frs_train_environment() {
     log "Pi0.5 FRS 训练环境目录：${PI05_FRS_TRAIN_VENV_DIR}"
-    log "按照 train_pi05_frs/uv.lock 同步独立 Python 3.12 训练环境"
+    log "按照 train/pi05_frs/uv.lock 同步独立 Python 3.12 训练环境"
     (
         export UV_HTTP_CONNECT_TIMEOUT="${UV_HTTP_CONNECT_TIMEOUT:-15}"
         export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}"
@@ -708,7 +708,7 @@ verify_pi05_environment() {
     (
         cd "${PI05_PROJECT_ROOT}"
         PYTHONDONTWRITEBYTECODE=1 \
-        PYTHONPATH="${PI05_PROJECT_ROOT}/src:${PI05_PROJECT_ROOT}:${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
+        PYTHONPATH="${PI05_PROJECT_ROOT}/src:${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
             "${pi05_python}" - <<'PY'
 import sys
 
@@ -717,8 +717,8 @@ import jax
 import orbax.checkpoint
 import transformers
 
-import deploy_pi05.pi05_client
-import deploy_pi05.remote_client
+import deploy.pi05.pi05_client
+import deploy.pi05.remote_client
 
 if sys.version_info[:2] != (3, 12):
     raise RuntimeError(f"Pi0.5 需要 Python 3.12，当前为 {sys.version}")
@@ -768,7 +768,7 @@ verify_pi05_frs_train_environment() {
     log "验证独立 Pi0.5 FRS 训练依赖"
     (
         cd "${PI05_FRS_TRAIN_PROJECT_ROOT}"
-        PYTHONDONTWRITEBYTECODE=1 \
+        PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
         PYTHONPATH="${PI05_FRS_TRAIN_PROJECT_ROOT}/src:${PROJECT_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
             "${train_python}" - <<'PY'
 import sys
@@ -781,7 +781,7 @@ import torch
 import torchcodec
 import transformers
 
-from train_pi05_frs.utils.checkpoint import load_checkpoint
+from train.pi05_frs.utils.checkpoint import load_checkpoint
 
 del load_checkpoint
 if sys.version_info[:2] != (3, 12):
@@ -967,17 +967,17 @@ print_summary() {
     fi
     echo
     echo "一键启动视觉 SmolVLA："
-    echo "  bash ${PROJECT_ROOT}/train_smolvla/scripts/start_smolvla_train.sh"
+    echo "  bash ${PROJECT_ROOT}/train/smolvla/scripts/start_smolvla_train.sh"
     echo "一键启动右手单臂视觉 SmolVLA："
-    echo "  bash ${PROJECT_ROOT}/train_smolvla/scripts/start_smolvla_right_train.sh"
+    echo "  bash ${PROJECT_ROOT}/train/smolvla/scripts/start_smolvla_right_train.sh"
     echo "一键启动纯视觉 Pi0.5："
-    echo "  bash ${PROJECT_ROOT}/deploy_pi05/scripts/start_pi05.sh"
+    echo "  bash ${PROJECT_ROOT}/deploy/pi05/scripts/start_pi05.sh"
     echo "一键启动 Pi0.5 + FRS："
-    echo "  bash ${PROJECT_ROOT}/deploy_pi05/scripts/start_pi05_frs.sh"
+    echo "  bash ${PROJECT_ROOT}/deploy/pi05/scripts/start_pi05_frs.sh"
     echo "一键启动纯视觉 Pi0.5 训练："
-    echo "  bash ${PROJECT_ROOT}/train_pi05/scripts/start_pi05_train.sh"
+    echo "  bash ${PROJECT_ROOT}/train/pi05/scripts/start_pi05_train.sh"
     echo "一键启动右手单臂 Pi0.5 FRS 训练："
-    echo "  bash ${PROJECT_ROOT}/train_pi05_frs/scripts/start_frs_pi05_right_train.sh"
+    echo "  bash ${PROJECT_ROOT}/train/pi05_frs/scripts/start_frs_pi05_right_train.sh"
 }
 
 main() {

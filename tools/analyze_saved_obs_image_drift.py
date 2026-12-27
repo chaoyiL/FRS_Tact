@@ -18,7 +18,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from PIL import Image
 
-from deploy_deco.domain_gap import basic_image_metrics
+from deploy.deco.domain_gap import basic_image_metrics
 
 
 CAMERAS = ("camera0", "camera1")

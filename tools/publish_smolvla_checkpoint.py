@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from train_smolvla.validation import (
+from train.smolvla.validation import (
     CheckpointContract,
     CheckpointValidationReport,
     validate_checkpoint,
@@ -654,7 +654,7 @@ def _metadata_stats(
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     # These imports are deliberately delayed so validation/bundle/publish stay lightweight.
     from lerobot.datasets import aggregate_stats
-    from train_smolvla.data import (
+    from train.smolvla.data import (
         canonicalize_dataset_stats,
         ensure_stats_counts,
         rename_dataset_stats,
@@ -758,9 +758,9 @@ def repair_sidecars(
             "tactile-fused SmolVLA checkpoints are no longer supported; "
             "repair the visual SmolVLA checkpoint and deploy FRS separately"
         )
-    from train_smolvla.checkpoint import write_effective_config
-    from train_smolvla.configuration import JaxSmolVLAConfig as ConfigType
-    from train_smolvla.preprocessing import JaxSmolVLAPreprocessor as PreprocessorType
+    from train.smolvla.checkpoint import write_effective_config
+    from train.smolvla.configuration import JaxSmolVLAConfig as ConfigType
+    from train.smolvla.preprocessing import JaxSmolVLAPreprocessor as PreprocessorType
 
     visual_overrides = {
         key: value for key, value in model_overrides.items() if key != "use_tactile_encoder"

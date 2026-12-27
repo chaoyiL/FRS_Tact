@@ -107,14 +107,14 @@ tensorboard/
 *.ckpt
 *.safetensors
 *.bin
-/train_smolvla/outputs/
-/train_pi05_frs/.venv/
-/train_pi05_frs/.cache/
-/train_pi05_frs/outputs/
+/train/smolvla/outputs/
+/train/pi05_frs/.venv/
+/train/pi05_frs/.cache/
+/train/pi05_frs/outputs/
 
 # 这两个环境由 setup_env.sh 在目标服务器上解析依赖；uv 自动生成的锁文件不提交。
 /data_tools/uv.lock
-/train_pi05/uv.lock
+/train/pi05/uv.lock
 
 # Hugging Face cache (local)
 .huggingface/
@@ -127,17 +127,17 @@ tensorboard/
 
 
 docs/
-/train_deco/pretrained/resnet34-b627a593
-/deploy_deco/checkpoints/*.ts
-/deploy_deco/checkpoints/*.ts.json
-/deploy_deco/offline_results/
+/train/deco/pretrained/resnet34-b627a593
+/deploy/deco/checkpoints/*.ts
+/deploy/deco/checkpoints/*.ts.json
+/deploy/deco/offline_results/
 
 # Standalone RDP projects
-/train_RDP/.venv/
-/train_RDP/.venv-jax/
-/train_RDP/data/
-/train_RDP/outputs/
-/train_RDP/wandb/
-/deploy_RDP/.venv/
-/deploy_RDP/checkpoints/
-/deploy_RDP/eval_outputs/
+/train/RDP/.venv/
+/train/RDP/.venv-jax/
+/train/RDP/data/
+/train/RDP/outputs/
+/train/RDP/wandb/
+/deploy/RDP/.venv/
+/deploy/RDP/checkpoints/
+/deploy/RDP/eval_outputs/

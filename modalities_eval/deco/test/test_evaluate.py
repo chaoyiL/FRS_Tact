@@ -10,7 +10,7 @@ from modalities_eval.deco.evaluate import (
     _select_positions,
 )
 from modalities_eval.deco.likelihood import LikelihoodIntegrationResult
-from train_deco.model_factory import MODEL_TYPE, STAGE2_MODEL_TYPE
+from train.deco.model_factory import MODEL_TYPE, STAGE2_MODEL_TYPE
 
 
 def _config(model_type=MODEL_TYPE):
@@ -31,7 +31,7 @@ def _config(model_type=MODEL_TYPE):
         "observation_indices": [0, 2],
     }
     if model_type == STAGE2_MODEL_TYPE:
-        from train_deco.lerobot_vision_dataset import TACTILE_NAMES
+        from train.deco.lerobot_vision_dataset import TACTILE_NAMES
 
         config["tactile_field_order"] = list(TACTILE_NAMES)
     return config

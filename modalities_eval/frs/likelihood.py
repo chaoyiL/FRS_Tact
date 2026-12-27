@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 from flax import nnx, struct
 
-from train_smolvla_frs.utils.integration import (
+from train.smolvla_frs.utils.integration import (
     euler_integrate_velocity,
     fireflow_integrate_velocity,
 )

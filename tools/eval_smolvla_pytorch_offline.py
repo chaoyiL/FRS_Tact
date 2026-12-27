@@ -101,7 +101,7 @@ def _smolvla_runtime():
         sys.path.insert(0, project_root)
         inserted = True
     try:
-        from deploy_smolvla import pytorch_remote_client
+        from deploy.smolvla import pytorch_remote_client
     finally:
         if inserted:
             try:

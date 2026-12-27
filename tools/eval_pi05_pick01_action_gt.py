@@ -23,7 +23,7 @@ from scipy.spatial.transform import Rotation
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG = ROOT / "deploy_pi05" / "configs" / "deploy_pi05.yaml"
+DEFAULT_CONFIG = ROOT / "deploy/pi05" / "configs" / "deploy_pi05.yaml"
 DEFAULT_OUTPUT_DIR = ROOT / "outputs" / "pi05_pick01_action_eval_20260902_145255"
 DEFAULT_REAL_OBS_DIR = Path("/home/typhon/vb3_robot_server/eval_obs_data/eval_obs_20260902_145255_364433")
 DEFAULT_NORM_STATS = ROOT / "checkpoints" / "model" / "pi05_task1_0902_6k" / "assets" / "pick_0102" / "norm_stats.json"
@@ -452,11 +452,11 @@ def warmup_policy(
 def infer(inputs_path: Path | str, output_dir: Path | str, *, config_path: Path | str = DEFAULT_CONFIG, require_cuda: bool = True) -> Path:
     """Lazily load Pi0.5, synchronise each sample, and atomically checkpoint progress."""
     inputs = _load_archive(inputs_path); output_dir = Path(output_dir); archive = output_dir / "predictions.npz"
-    for import_root in (ROOT, ROOT / "deploy_pi05" / "src"):
+    for import_root in (ROOT, ROOT / "deploy/pi05" / "src"):
         if str(import_root) not in sys.path: sys.path.insert(0, str(import_root))
     jax, backend, devices = _jax_backend(require_cuda)
-    from deploy_pi05.deployment import load_deployment_config, make_policy_config, section
-    from deploy_pi05.policy import Pi05RemotePolicy
+    from deploy.pi05.deployment import load_deployment_config, make_policy_config, section
+    from deploy.pi05.policy import Pi05RemotePolicy
     config_file = Path(config_path).resolve(); config = load_deployment_config(config_file, "pi05")
     policy_config = make_policy_config(config, config_file)
     if policy_config.state_dim != 20 or policy_config.robot_action_dim != 20 or policy_config.action_horizon != HORIZON: raise ValueError("offline evaluator requires deployed dual-arm 20D/H=50 contract")

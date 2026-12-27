@@ -40,4 +40,4 @@ export HF_HUB_DISABLE_XET="${HF_HUB_DISABLE_XET:-1}"
 # Conversion uses the root data-tools LeRobot; never the private FRS reader package.
 export PYTHONPATH="${REPO_ROOT}"
 cd "${REPO_ROOT}"
-exec "${DATA_PYTHON}" -m train_pi05_frs.tools.prepare_shared_data "$@"
+exec "${DATA_PYTHON}" -m train.pi05_frs.tools.prepare_shared_data "$@"

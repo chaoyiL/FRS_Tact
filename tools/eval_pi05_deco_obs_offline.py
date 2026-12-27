@@ -31,10 +31,10 @@ _STEP_DIRECTORY = re.compile(r"step_(\d+)$")
 _ROTATION_EPSILON = 1e-6
 _SAFETY_LIMIT_NAMES = ("max_pos_delta", "max_rot_delta", "min_gripper", "max_gripper")
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-for _import_root in (_PROJECT_ROOT, _PROJECT_ROOT / "deploy_pi05" / "src"):
+for _import_root in (_PROJECT_ROOT, _PROJECT_ROOT / "deploy/pi05" / "src"):
     if str(_import_root) not in sys.path:
         sys.path.insert(0, str(_import_root))
-DEFAULT_CONFIG = _PROJECT_ROOT / "deploy_pi05" / "configs" / "deploy_pi05_right.yaml"
+DEFAULT_CONFIG = _PROJECT_ROOT / "deploy/pi05" / "configs" / "deploy_pi05_right.yaml"
 DEFAULT_OBS_DIR = Path("/home/typhon/vb3_robot_server/eval_obs_data/eval_obs_20260901_143909")
 DEFAULT_OUTPUT_DIR = _PROJECT_ROOT / "outputs" / "pi05_right_offline" / "eval_obs_20260901_143909"
 _ARCHIVE_ARRAY_NAMES = (
@@ -643,7 +643,7 @@ def infer_deco_observations(
 ) -> Path:
     """Run sequential right-hand Pi0.5 inference and checkpoint its archive per snapshot."""
 
-    from deploy_pi05.deployment import load_deployment_config, make_policy_config, section
+    from deploy.pi05.deployment import load_deployment_config, make_policy_config, section
 
     config_file = Path(config_path).expanduser().resolve()
     config = load_deployment_config(config_file, "pi05")
@@ -657,8 +657,8 @@ def infer_deco_observations(
     if str(model.get("state_action_profile")) != "single-right-arm-7x10":
         raise ValueError("offline DECO evaluator requires the single-right-arm-7x10 profile")
     policy_config = make_policy_config(config, config_file)
-    from deploy_pi05.policy import Pi05RemotePolicy
-    from deploy_pi05.right_arm_adapter import expand_right_action, project_right_observation
+    from deploy.pi05.policy import Pi05RemotePolicy
+    from deploy.pi05.right_arm_adapter import expand_right_action, project_right_observation
 
     observations = load_deco_observations(obs_dir)
     start_poses = (observations[0].left_pose, observations[0].right_pose)

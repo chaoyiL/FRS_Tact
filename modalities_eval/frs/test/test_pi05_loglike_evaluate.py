@@ -52,7 +52,7 @@ def test_record_reconstruction_checks_full_training_identity_before_sampling(tmp
 
 
 def test_pi05_two_token_flow_likelihood_and_residual_rejection():
-    from deploy_pi05.frs_inference.decoder import DecoderConfig, TactileConditionedFlowDecoder
+    from deploy.pi05.frs_inference.decoder import DecoderConfig, TactileConditionedFlowDecoder
 
     config = DecoderConfig(action_dim=10, action_horizon=2, tactile_window=2,
                            model_dim=8, depth=1, num_heads=2, gru_hidden_dim=8,
@@ -74,9 +74,9 @@ def test_pi05_two_token_flow_likelihood_and_residual_rejection():
 
 
 def test_deployment_flow_velocity_matches_training_model():
-    from deploy_pi05.frs_inference.decoder import DecoderConfig, TactileConditionedFlowDecoder
-    from train_pi05_frs.utils.model import DecoderConfig as TrainConfig
-    from train_pi05_frs.utils.model import TactileConditionedFlowDecoder as TrainModel
+    from deploy.pi05.frs_inference.decoder import DecoderConfig, TactileConditionedFlowDecoder
+    from train.pi05_frs.utils.model import DecoderConfig as TrainConfig
+    from train.pi05_frs.utils.model import TactileConditionedFlowDecoder as TrainModel
 
     import dataclasses
 

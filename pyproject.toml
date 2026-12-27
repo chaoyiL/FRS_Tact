@@ -91,7 +91,7 @@ dependencies = [
     "torchcodec>=0.3.0,<0.12.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64')",
     "torchcodec>=0.7.0,<0.12.0; sys_platform == 'win32'",
     "torchcodec>=0.11.0,<0.12.0; sys_platform == 'linux' and (platform_machine == 'aarch64' or platform_machine == 'arm64')",
-    # SmolVLA tokenizer + FlaxCLIPModel (train_encoder); Flax removed in transformers 5+
+    # SmolVLA tokenizer + FlaxCLIPModel (train.encoder); Flax removed in transformers 5+
     "transformers>=4.57.0,<5.0.0",
     # SmolVLA JAX + local CUDA 12
     "jax[cuda12-local]>=0.6.2,<0.9.0",
@@ -131,12 +131,12 @@ torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["lerobot*", "deploy*", "train_encoder*", "utils*", "modalities_eval*", "train_smolvla*", "train_smolvla_frs*"]
+include = ["lerobot*", "deploy.*", "train.encoder*", "utils*", "modalities_eval*", "train.smolvla*"]
 
 [tool.setuptools.package-data]
-train_encoder = ["configs/*.yaml"]
-train_smolvla_frs = ["README.md", "configs/*.yaml", "scripts/*.sh"]
-train_smolvla = ["README.md", "configs/*.yaml", "scripts/*.sh"]
+"train.encoder" = ["configs/*.yaml"]
+"train.smolvla_frs" = ["README.md", "configs/*.yaml", "scripts/*.sh"]
+"train.smolvla" = ["README.md", "configs/*.yaml", "scripts/*.sh"]
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
@@ -176,7 +176,7 @@ ignore = [
 
 [tool.ruff.lint.isort]
 combine-as-imports = true
-known-first-party = ["lerobot", "train_encoder"]
+known-first-party = ["lerobot", "train", "deploy"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

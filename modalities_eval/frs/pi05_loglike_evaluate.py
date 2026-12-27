@@ -51,7 +51,7 @@ def verify_checkpoint(directory):
         raise ValueError("Residual-gate checkpoints are not flow likelihood models")
     if extra["loss_mode"] != "composite_gated" or config["decoder_input_version"] != 2:
         raise ValueError("Expected Pi0.5 composite_gated decoder input v2")
-    from train_pi05_frs.utils.objective_schema import validate_composite_gated_objective_metadata
+    from train.pi05_frs.utils.objective_schema import validate_composite_gated_objective_metadata
 
     validate_composite_gated_objective_metadata(extra)
     if config["num_tactile_tokens"] != 2 or config["state_dim"] != 7 or config["action_dim"] != 10:
@@ -120,9 +120,9 @@ def prepare_samples(args, metadata, selected, digest):
     import pyarrow.parquet as pq
     from PIL import Image
 
-    from deploy_pi05.frs_inference.encoder_checkpoint import load_tactile_encoder
-    from train_encoder.utils.image_dataset import resize_with_pad
-    from train_encoder.utils.resnet import encode_resnet18
+    from deploy.pi05.frs_inference.encoder_checkpoint import load_tactile_encoder
+    from train.encoder.utils.image_dataset import resize_with_pad
+    from train.encoder.utils.resnet import encode_resnet18
 
     info = json.loads((args.dataset_root / "meta/info.json").read_text())
     if info["codebase_version"] != "v2.1" or info["video_path"] is not None:
@@ -242,7 +242,7 @@ def main(argv=None):
         print(archive, flush=True)
         return
     import jax
-    from deploy_pi05.frs_inference.decoder_checkpoint import load_checkpoint
+    from deploy.pi05.frs_inference.decoder_checkpoint import load_checkpoint
     from modalities_eval.deco.reporting import write_report
     from modalities_eval.frs.likelihood import FRSLikelihoodEvaluator
     from modalities_eval.frs.loglike_evaluate import _batch_rows

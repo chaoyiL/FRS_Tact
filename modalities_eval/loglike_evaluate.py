@@ -1,25 +1,18 @@
 from __future__ import annotations
 
-# The eval directory is inserted below so these scripts also work when invoked by path.
-# ruff: noqa: E402
 import argparse
 import csv
 import dataclasses
 import os
 import pathlib
-import sys
 from collections.abc import Callable, Sequence
 from typing import Any
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-EVAL_DIR = pathlib.Path(__file__).resolve().parent
-if str(EVAL_DIR) not in sys.path:
-    sys.path.insert(0, str(EVAL_DIR))
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from modalities_eval.utils import (  # noqa: E402
+
+from modalities_eval.utils import (
     EvalObservation,
     SmolVLAEvalModel,
     VelocityContext,

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from train_smolvla.checkpoint import (
+from train.smolvla.checkpoint import (
     load_safetensors_params,
     parameter_summary,
     resolve_checkpoint,

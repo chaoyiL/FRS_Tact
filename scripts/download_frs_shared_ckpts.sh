@@ -36,4 +36,4 @@ case "${HF_HUB_ENABLE_HF_TRANSFER:-0}" in
 esac
 export PYTHONPATH="${REPO_ROOT}"
 cd "${REPO_ROOT}"
-exec "${DATA_PYTHON}" -m train_pi05_frs.tools.download_shared_checkpoints "$@"
+exec "${DATA_PYTHON}" -m train.pi05_frs.tools.download_shared_checkpoints "$@"

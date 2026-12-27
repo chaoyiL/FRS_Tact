@@ -10,7 +10,7 @@ import numpy as np
 from modalities_eval.utils import EvalObservation
 from modalities_eval.utils import SmolVLAEvalModel
 from modalities_eval.utils import _stack_observations
-from train_smolvla.modeling import PrefixContext
+from train.smolvla.modeling import PrefixContext
 from utils.source_flow import ReverseSolver
 from utils.source_flow import VelocityContext
 from utils.source_flow import _jitted_reverse_from_context

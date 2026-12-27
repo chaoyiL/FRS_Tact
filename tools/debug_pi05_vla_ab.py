@@ -18,13 +18,13 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[1]
-for _import_root in (ROOT, ROOT / "deploy_pi05/src"):
+for _import_root in (ROOT, ROOT / "deploy/pi05/src"):
     if str(_import_root) not in sys.path:
         sys.path.insert(0, str(_import_root))
-DEFAULT_CONFIG = ROOT / "deploy_pi05/configs/deploy_pi05_frs.yaml"
+DEFAULT_CONFIG = ROOT / "deploy/pi05/configs/deploy_pi05_frs.yaml"
 DEFAULT_OBSERVATION = (
     ROOT
-    / "deploy_pi05/outputs/pi05_frs_observations/20260822_001132/step_000001"
+    / "deploy/pi05/outputs/pi05_frs_observations/20260822_001132/step_000001"
 )
 GRIPPER_INDICES = (9, 19)
 IMAGE_FILE_BY_KEY = {
@@ -222,7 +222,7 @@ def compare_artifacts(
 
 
 def _load_runtime_inputs(config_path: Path, observation_dir: Path):
-    from deploy_pi05.deployment import load_deployment_config, make_policy_config, section
+    from deploy.pi05.deployment import load_deployment_config, make_policy_config, section
 
     resolved_config = Path(config_path).expanduser().resolve()
     config = load_deployment_config(resolved_config, "frs")
@@ -251,7 +251,7 @@ def run_direct(config_path: Path, observation_dir: Path, output: Path) -> None:
 
     import jax
 
-    from deploy_pi05.policy import Pi05RemotePolicy
+    from deploy.pi05.policy import Pi05RemotePolicy
 
     _, policy_config, observation, metadata = _load_runtime_inputs(config_path, observation_dir)
     policy = Pi05RemotePolicy(policy_config)
@@ -283,9 +283,9 @@ def run_direct(config_path: Path, observation_dir: Path, output: Path) -> None:
 def run_frs(config_path: Path, observation_dir: Path, output: Path) -> None:
     """Run the FRS chunk entrypoint and save only its source ``action_vla``."""
 
-    from deploy_pi05.deployment import section
-    from deploy_pi05.frs_runtime import FRSRuntime
-    from deploy_pi05.policy import Pi05RemotePolicy
+    from deploy.pi05.deployment import section
+    from deploy.pi05.frs_runtime import FRSRuntime
+    from deploy.pi05.policy import Pi05RemotePolicy
 
     config, policy_config, observation, metadata = _load_runtime_inputs(config_path, observation_dir)
     policy = Pi05RemotePolicy(policy_config)
@@ -380,9 +380,9 @@ def run_paired(
 ) -> None:
     """Run the strongest same-process A/B check with an identical RNG state."""
 
-    from deploy_pi05.deployment import section
-    from deploy_pi05.frs_runtime import FRSRuntime
-    from deploy_pi05.policy import Pi05RemotePolicy
+    from deploy.pi05.deployment import section
+    from deploy.pi05.frs_runtime import FRSRuntime
+    from deploy.pi05.policy import Pi05RemotePolicy
 
     config, policy_config, observation, metadata = _load_runtime_inputs(config_path, observation_dir)
     policy = Pi05RemotePolicy(policy_config)

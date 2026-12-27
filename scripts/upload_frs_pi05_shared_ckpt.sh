@@ -20,13 +20,13 @@ fi
 if [[ "${REPO_ROOT}" == /workspace/* ]]; then
     DEFAULT_PYTHON="${FRS_WORKSPACE_ROOT:-/workspace}/venvs/pi05_frs_train/bin/python"
 else
-    DEFAULT_PYTHON="${REPO_ROOT}/train_pi05_frs/.venv/bin/python"
+    DEFAULT_PYTHON="${REPO_ROOT}/train/pi05_frs/.venv/bin/python"
 fi
 UPLOAD_PYTHON="${PYTHON_OVERRIDE:-${TRAIN_PI05_FRS_PYTHON:-${DEFAULT_PYTHON}}}"
 [[ -x "${UPLOAD_PYTHON}" ]] || { echo '请先运行 bash scripts/setup_env.sh --pi05_frs_train' >&2; exit 1; }
-export PYTHONPATH="${REPO_ROOT}/train_pi05_frs/src:${REPO_ROOT}"
+export PYTHONPATH="${REPO_ROOT}/train/pi05_frs/src:${REPO_ROOT}"
 export PYTHONSAFEPATH=1
 export JAX_PLATFORMS=cpu
 export HF_HUB_ENABLE_HF_TRANSFER=0
 cd "${REPO_ROOT}"
-exec "${UPLOAD_PYTHON}" -m train_pi05_frs.tools.upload_shared_frs "$@"
+exec "${UPLOAD_PYTHON}" -m train.pi05_frs.tools.upload_shared_frs "$@"

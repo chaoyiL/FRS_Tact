@@ -19,9 +19,9 @@ import jax
 import numpy as np
 
 from lerobot.datasets import LeRobotDataset
-from train_smolvla import JaxSmolVLAPolicy
-from train_smolvla.checkpoint import resolve_checkpoint
-from train_smolvla.data import lerobot_sample_to_observation
+from train.smolvla import JaxSmolVLAPolicy
+from train.smolvla.checkpoint import resolve_checkpoint
+from train.smolvla.data import lerobot_sample_to_observation
 
 
 def _policy_type_from_snapshot(snapshot: Path):

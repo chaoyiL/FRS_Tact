@@ -46,8 +46,8 @@ Hugging Face token 仅用于认证，读取后通过进程内参数或受限环�
 
    | baseline | 训练目录 | Flow 起点 | 修正网络条件 |
    |---|---|---|---|
-   | act_inter | `train_baseline_act_inter` | 冻结 VLA 输出动作 | 触觉历史＋当前 state |
-   | state | `train_baseline_state` | 冻结 VLA 反向积分的 structured noise | 当前 state |
+   | act_inter | `train/baseline_act_inter` | 冻结 VLA 输出动作 | 触觉历史＋当前 state |
+   | state | `train/baseline_state` | 冻结 VLA 反向积分的 structured noise | 当前 state |
 
    两者都需要视觉、state、专家动作和冻结 Pi0.5；act_inter 额外需要触觉数据与编码器。视觉仍用于 state baseline 的上游 VLA。专家动作是训练监督目标。
 
@@ -86,8 +86,8 @@ Hugging Face token 仅用于认证，读取后通过进程内参数或受限环�
    检查 `uv`，缺失时按执行环境可用方式安装。先退出会与项目隔离规则冲突的已激活虚拟环境，再在仓库根目录执行：
 
    ```bash
-   bash train_baseline_act_inter/scripts/setup_env.sh
-   bash train_baseline_state/scripts/setup_env.sh
+   bash train/baseline_act_inter/scripts/setup_env.sh
+   bash train/baseline_state/scripts/setup_env.sh
    ```
 
    两者使用各自 Python 3.12 `.venv`。分别用项目解释器检查 PyTorch CUDA 和 JAX GPU，并做小型设备计算；只看到 GPU 名称或安装成功不足以证明可训练。
@@ -144,20 +144,20 @@ Hugging Face token 仅用于认证，读取后通过进程内参数或受限环�
    用生成配置的绝对路径执行预检；以下变量由运行脚本设置：
 
    ```bash
-   bash train_baseline_act_inter/scripts/start_train.sh --config "$ACT_CONFIG" --check
-   bash train_baseline_state/scripts/start_train.sh --config "$STATE_CONFIG" --check
+   bash train/baseline_act_inter/scripts/start_train.sh --config "$ACT_CONFIG" --check
+   bash train/baseline_state/scripts/start_train.sh --config "$STATE_CONFIG" --check
    ```
 
    先运行 act_inter：
 
    ```bash
-   bash train_baseline_act_inter/scripts/start_train.sh --config "$ACT_CONFIG"
+   bash train/baseline_act_inter/scripts/start_train.sh --config "$ACT_CONFIG"
    ```
 
    它正常完成且第 8 条上传验证成功后，再运行 state 并立即上传：
 
    ```bash
-   bash train_baseline_state/scripts/start_train.sh --config "$STATE_CONFIG"
+   bash train/baseline_state/scripts/start_train.sh --config "$STATE_CONFIG"
    ```
 
    `--check` 仅检查配置及输入路径可读性；前面的真实数据检查、模型加载和 GPU 验证仍需执行。单 GPU 默认顺序训练，避免并发加载 VLA 或两个训练进程。

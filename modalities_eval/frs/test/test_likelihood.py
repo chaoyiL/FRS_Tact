@@ -139,7 +139,7 @@ def test_nnx_evaluator_encodes_raw_images_and_inverts_each_condition_from_same_g
 
 @pytest.mark.parametrize("raw_images", [False, True])
 def test_real_frs_decoder_jvp_and_condition_path(raw_images):
-    from train_smolvla_frs.utils.model import DecoderConfig, TactileConditionedFlowDecoder
+    from train.smolvla_frs.utils.model import DecoderConfig, TactileConditionedFlowDecoder
 
     config = DecoderConfig(
         action_dim=2,

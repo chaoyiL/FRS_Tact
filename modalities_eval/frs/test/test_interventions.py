@@ -119,7 +119,7 @@ def test_intervention_module_import_does_not_load_train_smolvla_frs_dependencies
         (
             "import sys",
             "import modalities_eval.frs.interventions",
-            "assert 'train_smolvla_frs.utils.data' not in sys.modules",
+            "assert 'train.smolvla_frs.utils.data' not in sys.modules",
         )
     )
 

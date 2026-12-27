@@ -18,17 +18,17 @@ from modalities_eval.deco.likelihood import (
     supported_modalities,
 )
 from modalities_eval.deco.reporting import write_report
-from train_deco.checkpoint import load_checkpoint
-from train_deco.input_adapter import (
+from train.deco.checkpoint import load_checkpoint
+from train.deco.input_adapter import (
     letterbox_and_normalize,
     letterbox_tactile_images,
     select_deco_observation,
 )
-from train_deco.lerobot_vision_dataset import (
+from train.deco.lerobot_vision_dataset import (
     TACTILE_NAMES,
     build_lerobot_vision_datasets,
 )
-from train_deco.model_factory import (
+from train.deco.model_factory import (
     MODEL_TYPE,
     STAGE2_MODEL_TYPE,
     build_model,
@@ -47,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
         "--dataset-source",
         type=Path,
         required=True,
-        help="LeRobot v2.1 root or multi-root manifest used by train_deco",
+        help="LeRobot v2.1 root or multi-root manifest used by train/deco",
     )
     parser.add_argument("--split", choices=("train", "val"), default="val")
     parser.add_argument(

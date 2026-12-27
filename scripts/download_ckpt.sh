@@ -381,7 +381,7 @@ try:
         raise ValueError("checkpoint provenance mismatch")
     if checkpoint_kind == "encoder":
         sys.path.insert(0, project_root)
-        from deploy_smolvla.src.download_ckpt import verify_checkpoint
+        from deploy.smolvla.src.download_ckpt import verify_checkpoint
 
         verify_checkpoint(directory)
         raise SystemExit(0)
@@ -508,7 +508,7 @@ fi
 if encoder_complete; then
     echo "skip: tactile encoder checkpoint: ${ENCODER_DIR}"
 else
-    if ! "${UV_BIN}" run --no-sync python "${ROOT}/deploy_smolvla/src/download_ckpt.py" \
+    if ! "${UV_BIN}" run --no-sync python "${ROOT}/deploy/smolvla/src/download_ckpt.py" \
         --minimal --repo-id "${ENCODER_REPO}" --revision "${ENCODER_REVISION}" \
         --output-dir "${ENCODER_DIR}"; then
         echo "tactile encoder download failed: ${ENCODER_DIR}" >&2
