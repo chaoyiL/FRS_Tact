@@ -3,6 +3,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# 本分支移除的旧实验目录和补丁备份
+/decode_tests/
+/experiments/
+*.orig
+
 # C extensions
 *.so
 
