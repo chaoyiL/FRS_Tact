@@ -53,6 +53,7 @@ coverage.xml
 *.py,cover
 .hypothesis/
 cache/
+temp/
 
 # Type checkers
 .mypy_cache/
@@ -116,6 +117,7 @@ tensorboard/
 /train/pi05_frs/.venv/
 /train/pi05_frs/.cache/
 /train/pi05_frs/outputs/
+reversal_flow_exp/
 
 # 这两个环境由 setup_env.sh 在目标服务器上解析依赖；uv 自动生成的锁文件不提交。
 /data_tools/uv.lock
