@@ -8,10 +8,24 @@ from typing import Any
 METHODS = {
     "TR-04": "composite_nearest",
     "TR-06": "learned_residual",
-    "TR-07": "aligned_residual_flow",
+    "TR-07": "aligned_composite",
+    "TR-07-residual": "aligned_residual_flow",
 }
 ABLATIONS = {"TR-01": "gt_flow", "TR-02": "vla_flow"}
 TR_VARIANTS = frozenset({"full", "action_init", "direct_residual", "state_only", "random_action_cond"})
+
+
+def checkpoint_extra(extra: Mapping[str, Any]) -> Mapping[str, Any]:
+    """旧残差快照沿用 TR-07 名称，仅在训练目标明确时统一版本名。"""
+    if extra.get("tr_version") != "TR-07" or extra.get("loss_mode") not in (
+        METHODS["TR-07-residual"], "aligned_direct_residual",
+    ):
+        return extra
+    result = {**extra, "tr_version": "TR-07-residual"}
+    config = extra.get("training_configuration")
+    if isinstance(config, Mapping) and config.get("tr_version") == "TR-07":
+        result["training_configuration"] = {**config, "tr_version": "TR-07-residual"}
+    return result
 
 
 @dataclass(frozen=True)
@@ -28,8 +42,8 @@ class TRSpec:
             raise ValueError(f"未知的 TacFRS 版本 {self.tr_version!r}")
         if not isinstance(self.tr_variant, str) or self.tr_variant not in TR_VARIANTS:
             raise ValueError(f"未知的 TacFRS 变体 {self.tr_variant!r}")
-        if self.tr_variant != "full" and self.tr_version != "TR-07":
-            raise ValueError("非默认 tr_variant 仅支持 TR-07")
+        if self.tr_variant != "full" and not self.aligned:
+            raise ValueError("非默认 tr_variant 仅支持 TR-07 和 TR-07-residual")
         if type(self.num_arms) is not int or self.num_arms not in (1, 2):
             raise ValueError("num_arms 必须为 1 或 2")
         if type(self.output_dim_per_arm) is not int or self.output_dim_per_arm not in (9, 10):
@@ -57,8 +71,17 @@ class TRSpec:
 
     @property
     def aligned(self) -> bool:
-        """TR-07 从反演结果解码残差，按当前执行行对齐观测。"""
-        return self.tr_version == "TR-07"
+        """两版 TR-07 都按当前执行行对齐观测。"""
+        return self.tr_version in ("TR-07", "TR-07-residual")
+
+    @property
+    def predicts_delta(self) -> bool:
+        """TR-07 残差版的流和直接回归头都预测 GT − VLA。"""
+        return self.tr_version == "TR-07-residual"
+
+    @property
+    def uses_tactile_gate(self) -> bool:
+        return self.tr_version in ("TR-04", "TR-07")
 
     @property
     def uses_reverse(self) -> bool:
@@ -77,6 +100,10 @@ class TRSpec:
         return self.tr_variant == "random_action_cond"
 
     @property
+    def output_target(self) -> str:
+        return "residual" if self.predicts_delta else "action"
+
+    @property
     def output_mode(self) -> str:
         return "learned_residual_gate" if self.residual else ("direct_residual" if not self.uses_flow else "flow")
 
@@ -86,7 +113,7 @@ class TRSpec:
 
     @property
     def supports_low_gate_bypass(self) -> bool:
-        return self.tr_version == "TR-04" and self.num_arms == 1
+        return self.uses_tactile_gate and self.uses_tactile and self.num_arms == 1
 
     @property
     def state_dim(self) -> int:
@@ -121,11 +148,14 @@ class TRSpec:
 
     @property
     def metadata(self) -> dict[str, Any]:
+        loss_mode = (METHODS | ABLATIONS)[self.tr_version]
+        if self.tr_variant == "direct_residual":
+            loss_mode = "aligned_direct_residual" if self.predicts_delta else "aligned_direct_composite"
         return {
             "tr_version": self.tr_version,
             "num_arms": self.num_arms,
             "output_dim_per_arm": self.output_dim_per_arm,
-            "loss_mode": "aligned_direct_residual" if self.tr_variant == "direct_residual" else (METHODS | ABLATIONS)[self.tr_version],
+            "loss_mode": loss_mode,
             "tr_variant": self.tr_variant,
             "steered_action_dim": self.action_dim,
             "action_indices": list(self.indices),
@@ -138,10 +168,13 @@ class TRSpec:
         decoder = metadata.get("decoder_config")
         if not isinstance(extra, Mapping) or not isinstance(decoder, Mapping):
             raise ValueError("TacFRS checkpoint 缺少 extra_metadata 或 decoder_config")
+        extra = checkpoint_extra(extra)
         for key, value in self.metadata.items():
             actual = extra.get(key, "full" if key == "tr_variant" else None)
             if type(actual) is not type(value) or actual != value:
                 raise ValueError(f"TacFRS checkpoint {key} 不匹配，期望 {value!r}，实际 {actual!r}")
+        if self.aligned and "output_target" in extra and extra["output_target"] != self.output_target:
+            raise ValueError(f"TacFRS checkpoint output_target 不匹配，期望 {self.output_target!r}")
         expected = {
             "output_mode": self.output_mode,
             "condition_mode": self.condition_mode,

@@ -18,7 +18,7 @@
 
 [右臂 Insert 运行说明](deploy/pi05/README.md#右臂-insert)包含独立入口。原 `start_pi05_right.sh` 运行 Press。
 
-π0.5 单任务 TacFRS 的[统一配置](configs/tacfrs.yaml)默认使用残差版 TR-07，单右臂输出 9 维，夹爪沿用 VLA。`train` 和 `deploy` 可分别选择 TR-04、TR-06 或 TR-07。详见[版本和动作通道](train/pi05_frs/README.md#版本和动作通道)。
+π0.5 单任务 TacFRS 的[统一配置](configs/tacfrs.yaml)默认使用原版 TR-07，单右臂输出 9 维，夹爪沿用 VLA。`train` 和 `deploy` 可分别选择 TR-04、TR-06、原版 `TR-07` 或残差版 `TR-07-residual`。详见[版本和动作通道](train/pi05_frs/README.md#版本和动作通道)。
 
 四任务共享 FRS 使用[独立的训练入口](train/pi05_frs/SHARED_FOUR_TASKS.md)和[共享部署配置](configs/tacfrs_shared.yaml)。
 

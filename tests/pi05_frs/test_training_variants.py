@@ -9,7 +9,7 @@ from flax import nnx
 from train.pi05_frs.training import batches
 from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches
 from train.pi05_frs.utils.tr_loss import loss_components
-from utils.tacfrs import TRSpec
+from utils.tacfrs import TRSpec, TR_VARIANTS
 from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
 
@@ -38,7 +38,10 @@ class FakeData:
         return np.zeros((len(ix), 2, 2, 4), np.float32), np.zeros((len(ix), 7), np.float32)
 
     def encode_cache_indices(self, ix):
-        return np.zeros((len(ix), 2, 2, 4), np.float32)
+        return np.ones((len(ix), 2, 2, 4), np.float32)
+
+    def baseline_tokens_for_cache_indices(self, ix):
+        return np.ones((len(ix), 2, 4), np.float32)
 
 
 class TrainingVariantTest(unittest.TestCase):
@@ -52,24 +55,76 @@ class TrainingVariantTest(unittest.TestCase):
 
     def test_equal_base_gives_equal_losses_for_full_and_action_init(self):
         data = FakeData()
-        full, action = (TRSpec("TR-07", 1, 9, v) for v in ("full", "action_init"))
-        _, batch = next(batches(data, np.array([1, 2]), action, {}, rng=np.random.default_rng(3)))
-        self.assertNotIn("z", batch)
-        m = self.model()
-        kwargs = dict(training={"aux_decode_steps": 2}, u=jnp.array([0.1, 0.8]), keep=jnp.array([True, False]))
-        left = loss_components(m, batch, spec=full, **kwargs)
-        right = loss_components(m, batch, spec=action, **kwargs)
-        for name in left:
-            np.testing.assert_allclose(left[name], right[name], rtol=1e-6)
+        for version in ("TR-07", "TR-07-residual"):
+            with self.subTest(version=version):
+                full, action = (TRSpec(version, 1, 9, v) for v in ("full", "action_init"))
+                _, batch = next(batches(data, np.array([1, 2]), action, {}, rng=np.random.default_rng(3)))
+                self.assertNotIn("z", batch)
+                m = self.model()
+                kwargs = dict(training={"aux_decode_steps": 2}, u=jnp.array([0.1, 0.8]), keep=jnp.array([True, False]))
+                left = loss_components(m, batch, spec=full, **kwargs)
+                right = loss_components(m, batch, spec=action, **kwargs)
+                for name in left:
+                    np.testing.assert_allclose(left[name], right[name], rtol=1e-6)
 
-    def test_direct_residual_never_calls_flow(self):
-        spec = TRSpec("TR-07", 1, 9, "direct_residual")
-        _, batch = next(batches(FakeData(), np.array([1]), spec, {}, rng=np.random.default_rng(3)))
-        with mock.patch("train.pi05_frs.utils.tr_loss.flow.decode_actions", side_effect=AssertionError), \
-             mock.patch("train.pi05_frs.utils.tr_loss.flow.flow_matching_loss_per_sample", side_effect=AssertionError):
-            result = loss_components(self.model(output_mode="direct_residual"), batch, spec=spec, training={},
-                                     u=jnp.array([0.5]), keep=jnp.array([True]))
-        self.assertEqual(set(result), {"residual", "row_residual"})
+    def test_both_direct_heads_skip_flow_and_use_their_own_targets(self):
+        for version, key in (("TR-07", "action"), ("TR-07-residual", "residual")):
+            with self.subTest(version=version):
+                spec = TRSpec(version, 1, 9, "direct_residual")
+                _, batch = next(batches(FakeData(), np.array([1]), spec, {}, rng=np.random.default_rng(3)))
+                model = mock.Mock()
+                model.predict_direct_residual.side_effect = lambda a, *args: jnp.zeros_like(a)
+                with mock.patch("train.pi05_frs.utils.tr_loss.flow.decode_actions", side_effect=AssertionError), \
+                     mock.patch("train.pi05_frs.utils.tr_loss.flow.flow_matching_loss_per_sample", side_effect=AssertionError):
+                    result = loss_components(model, batch, spec=spec, training={},
+                                             u=jnp.array([0.5]), keep=jnp.array([True]))
+                self.assertEqual(set(result), {key, f"row_{key}"})
+                # 起点 Gate 低、实时 Gate 高，原版分别监督 A=0.2、G=0.5，残差版都监督 0.3。
+                self.assertAlmostEqual(float(result[key]), .5 * (.2 if version == "TR-07" else .3) ** 2)
+                self.assertAlmostEqual(float(result[f"row_{key}"]), .5 * (.5 if version == "TR-07" else .3) ** 2)
+
+    def test_aligned_flows_use_the_current_gate_only_on_the_sampled_row(self):
+        for version in ("TR-07", "TR-07-residual"):
+            for variant in sorted(TR_VARIANTS):
+                spec = TRSpec(version, 1, 9, variant)
+                if not spec.uses_flow:
+                    continue
+                with self.subTest(version=version, variant=variant):
+                    data = FakeData()
+                    if spec.predicts_delta:
+                        data.baseline_tokens_for_cache_indices = mock.Mock(side_effect=AssertionError)
+                    _, batch = next(batches(data, np.array([1]), spec, {}, rng=np.random.default_rng(3)))
+                    base = batch["flow_base"]
+                    self.assertEqual("gate" in batch, not spec.predicts_delta)
+                    self.assertEqual("live_gate" in batch, not spec.predicts_delta)
+                    if variant in ("state_only", "full"):
+                        np.testing.assert_array_equal(base, 4.)
+                    if variant == "action_init":
+                        np.testing.assert_array_equal(base, batch["vla"])
+                    if not spec.predicts_delta:
+                        # 中间 Gate 的端点项应混合两个 MSE。
+                        batch["gate"][:] = .5
+                    seen = []
+
+                    def velocity(x, u, tactile, **kwargs):
+                        self.assertEqual(tactile is None, variant == "state_only")
+                        self.assertEqual("plan" in kwargs, variant == "random_action_cond")
+                        seen.append(np.asarray(x))
+                        return jnp.zeros_like(x)
+
+                    with mock.patch("train.pi05_frs.utils.tr_loss.flow.decode_actions",
+                                    return_value=jnp.zeros_like(base)):
+                        result = loss_components(velocity, batch, spec=spec, training={},
+                                                 u=jnp.array([.5]), keep=jnp.array([True]))
+                    self.assertEqual(set(result), {"fm", "decode", "row_fm", "row_decode"})
+                    target = np.full_like(base, .3 if spec.predicts_delta else .35)
+                    np.testing.assert_allclose(seen[0], .5 * (base + target), atol=1e-6)
+                    if not spec.predicts_delta:
+                        target[0, batch["k"][0]] = .5
+                    np.testing.assert_allclose(seen[1], .5 * (base + target), atol=1e-6)
+                    mse = .3**2 if spec.predicts_delta else (.2**2 + .5**2) / 2
+                    self.assertAlmostEqual(float(result["decode"]), 2 * mse, places=6)
+                    self.assertAlmostEqual(float(result["row_decode"]), 2 * (.3 if spec.predicts_delta else .5)**2, places=6)
 
     def test_random_base_is_stable_per_plan_and_epoch(self):
         spec = TRSpec("TR-07", 1, 9, "random_action_cond")

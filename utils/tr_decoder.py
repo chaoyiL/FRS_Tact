@@ -311,7 +311,7 @@ class TactileConditionedFlowDecoder(nnx.Module):
         state: Array | None = None,
         state_keep_mask: Array | None = None,
     ) -> Array:
-        """Predict an unbounded residual from the frozen plan and current conditions."""
+        """单次前向回归，输出由 TR-07 版本决定的归一化动作或残差。"""
         if self.config.output_mode != "direct_residual":
             raise ValueError("predict_direct_residual requires output_mode='direct_residual'")
         expected = (tactile_seq.shape[0], self.config.action_horizon, self.config.action_dim)

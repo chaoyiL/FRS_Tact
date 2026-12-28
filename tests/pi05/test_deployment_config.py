@@ -51,28 +51,37 @@ class DeploymentConfigTest(unittest.TestCase):
                 self.assertEqual(msg["execution_protocol"], "frs_steering_v1")
                 self.assertEqual(msg["frs_tactile_keys"], ["observation.images.tactile_left_1", "observation.images.tactile_right_1"])
 
-    def test_tr07_uses_current_residual_without_gate_bypass(self):
+    def test_tr07_both_versions_use_current_row_and_only_original_supports_bypass(self):
         payload = yaml.safe_load((ROOT / "configs/tacfrs.yaml").read_bytes())
         config = load_deployment_config_bytes(yaml.safe_dump(payload).encode(), "frs")
         spec = TRSpec.from_config(config)
         self.assertEqual(spec, TRSpec("TR-07", 1, 9))
-        self.assertEqual(spec.metadata["loss_mode"], "aligned_residual_flow")
+        self.assertEqual(spec.metadata["loss_mode"], "aligned_composite")
         self.assertNotIn("temporal_ensemble_coeff", config["frs"])
         self.assertEqual(config["frs"]["max_normalized_residual_abs"], 0.5)
         payload["deploy"]["frs"]["hard_low_gate_bypass"] = True
+        load_deployment_config_bytes(yaml.safe_dump(payload).encode(), "frs")
+        self.assertFalse(TRSpec("TR-07", 2, 9).supports_low_gate_bypass)
+        payload["deploy"]["tr_version"] = "TR-07-residual"
         with self.assertRaisesRegex(ValueError, "hard_low_gate_bypass"):
             load_deployment_config_bytes(yaml.safe_dump(payload).encode(), "frs")
+        payload["deploy"]["frs"]["hard_low_gate_bypass"] = False
+        config = load_deployment_config_bytes(yaml.safe_dump(payload).encode(), "frs")
+        self.assertNotIn("temporal_ensemble_coeff", config["frs"])
+        self.assertEqual(TRSpec.from_config(config).metadata["loss_mode"], "aligned_residual_flow")
 
     def test_tactile_refresh_only_supports_full_tr07(self):
         data = yaml.safe_load((ROOT / "configs/tacfrs.yaml").read_bytes())
-        for refresh in ("live", "frozen", "every_6"):
-            data["deploy"]["frs"]["tactile_refresh"] = refresh
-            load_deployment_config_bytes(yaml.safe_dump(data).encode(), "frs")
-        for variant, refresh in (("action_init", "frozen"), ("full", "bad")):
-            data["deploy"]["tr_variant"] = variant
-            data["deploy"]["frs"]["tactile_refresh"] = refresh
-            with self.assertRaisesRegex(ValueError, "tactile refresh|tactile_refresh"):
+        for version in ("TR-07", "TR-07-residual"):
+            data["deploy"].update(tr_version=version, tr_variant="full")
+            for refresh in ("live", "frozen", "every_6"):
+                data["deploy"]["frs"]["tactile_refresh"] = refresh
                 load_deployment_config_bytes(yaml.safe_dump(data).encode(), "frs")
+            for variant, refresh in (("action_init", "frozen"), ("full", "bad")):
+                data["deploy"]["tr_variant"] = variant
+                data["deploy"]["frs"]["tactile_refresh"] = refresh
+                with self.assertRaisesRegex(ValueError, "tactile refresh|tactile_refresh"):
+                    load_deployment_config_bytes(yaml.safe_dump(data).encode(), "frs")
         shared = yaml.safe_load((ROOT / "configs/tacfrs_shared.yaml").read_bytes())
         shared["deploy"]["tr_variant"] = "action_init"
         with self.assertRaisesRegex(ValueError, "shared-v1"):

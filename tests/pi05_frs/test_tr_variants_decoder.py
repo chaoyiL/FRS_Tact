@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 
-from utils.tacfrs import TRSpec
+from utils.tacfrs import TRSpec, TR_VARIANTS, checkpoint_extra
 from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
 
@@ -35,6 +35,35 @@ class VariantSpecTest(unittest.TestCase):
                     spec.validate_checkpoint(legacy)
         with self.assertRaises(ValueError):
             TRSpec("TR-04", 1, 9, "action_init")
+
+    def test_versions_reject_each_others_weights_and_preserve_legacy_residuals(self):
+        for variant in sorted(TR_VARIANTS):
+            with self.subTest(variant=variant):
+                direct = TRSpec("TR-07", 1, 9, variant)
+                residual = TRSpec("TR-07-residual", 1, 9, variant)
+                decoder = dict(output_mode=direct.output_mode, condition_mode=direct.condition_mode,
+                               action_dim=9, num_tactile_tokens=2, state_conditioning=True,
+                               state_dim=7, tactile_token_identity=False)
+                legacy = dict(residual.metadata, tr_version="TR-07",
+                              training_configuration={"tr_version": "TR-07", "tr_variant": variant})
+                if variant == "full":
+                    legacy.pop("tr_variant")
+                    decoder.pop("condition_mode")
+                for spec, extra, other in ((direct, direct.metadata, residual),
+                                           (residual, residual.metadata, direct), (residual, legacy, direct)):
+                    meta = dict(decoder_config=decoder, extra_metadata=extra)
+                    spec.validate_checkpoint(meta)
+                    with self.assertRaises(ValueError):
+                        other.validate_checkpoint(meta)
+                    meta["extra_metadata"] = dict(extra, output_target=other.output_target)
+                    with self.assertRaisesRegex(ValueError, "output_target"):
+                        spec.validate_checkpoint(meta)
+                    meta["extra_metadata"] = dict(extra, loss_mode=None)
+                    with self.assertRaises(ValueError):
+                        spec.validate_checkpoint(meta)
+                self.assertEqual(checkpoint_extra(legacy)["training_configuration"],
+                                 {"tr_version": "TR-07-residual", "tr_variant": variant})
+                self.assertEqual(legacy["training_configuration"]["tr_version"], "TR-07")
 
 
 class VariantDecoderTest(unittest.TestCase):

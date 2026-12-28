@@ -25,7 +25,7 @@ from train.pi05_frs.utils.tactile_gate import (
     gate_weights_from_change, tactile_change_from_tokens, tactile_change_per_wrist_from_tokens,
 )
 from train.pi05_frs.utils.tr_loss import make_train_step
-from utils.tacfrs import TRSpec
+from utils.tacfrs import TRSpec, checkpoint_extra
 from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder, infer_learned_residual_gate
 
 
@@ -76,7 +76,7 @@ def _conditions(config, spec):
         ),
         history_stride=hp.get("history_stride", 3), embedding_dim=model.get("tactile_embedding_dim", 512),
         image_size=model.get("tactile_image_size", 224),
-        build_episode_baselines=spec.tr_version in ("TR-04", "TR-06"),
+        build_episode_baselines=spec.uses_tactile_gate or spec.residual,
     )
 
 
@@ -116,17 +116,22 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoc
         if not validation:
             tactile = data.encode_cache_indices(ix)
             batch.update(state=state, tactile=tactile)
-            if spec.tr_version == "TR-04":
+            if spec.uses_tactile_gate:
                 baseline = data.baseline_tokens_for_cache_indices(ix)
-                tokens = np.asarray(tactile[:, -1])
-                if spec.num_arms == 1:
-                    change = tactile_change_from_tokens(tokens, baseline)[:, None]
-                else:
-                    change = tactile_change_per_wrist_from_tokens(tokens, baseline)
-                batch["gate"] = gate_weights_from_change(
-                    change, tau=hp.get("gate_tau", 0.5), temperature=hp.get("gate_temperature", 0.1)
-                )
-                if len(pairs.sources) > 1:
+
+                def gates(tokens):
+                    if spec.num_arms == 1:
+                        change = tactile_change_from_tokens(tokens, baseline)[:, None]
+                    else:
+                        change = tactile_change_per_wrist_from_tokens(tokens, baseline)
+                    return gate_weights_from_change(
+                        change, tau=hp.get("gate_tau", 0.5), temperature=hp.get("gate_temperature", 0.1)
+                    )
+
+                batch["gate"] = gates(np.asarray(tactile[:, -1]))
+                if spec.aligned:
+                    batch["live_gate"] = gates(live_t[:, -1])
+                elif len(pairs.sources) > 1:
                     batch["source"] = pairs.source_and_local_indices(ix)[0]
         yield ix, batch
 
@@ -149,7 +154,7 @@ def _make_validator(data, indices, spec, hp, *, tactile_refresh="live"):
                     model, base, tactile, state=state, num_steps=hp.get("validation_steps", 10),
                     solver=hp.get("aux_decode_solver", "fireflow"), **plan_args,
                 )
-            if spec.aligned:
+            if spec.predicts_delta:
                 actions = batch["vla"] + actions
         return actions[jax.numpy.arange(actions.shape[0]), batch["k"]]
 
@@ -195,10 +200,10 @@ def _metadata(config, data, spec):
             initial_state={"full": "reverse", "action_init": "action", "direct_residual": "none",
                            "state_only": "reverse", "random_action_cond": "independent_normal"}[spec.tr_variant],
             uses_reverse=spec.uses_reverse, uses_flow=spec.uses_flow,
-            output_target="residual", condition_mode=spec.condition_mode,
+            output_target=spec.output_target, condition_mode=spec.condition_mode,
             noise_seed_strategy="seed_epoch_source_episode_frame" if spec.uses_plan_condition else None,
         )
-    if not spec.aligned:
+    if not spec.predicts_delta:
         extra.update(
             gate_tau=hp.get("gate_tau", 0.5),
             gate_temperature=hp.get("gate_temperature", 0.1),
@@ -214,7 +219,7 @@ def _metadata(config, data, spec):
 def _matches_checkpoint(saved, cfg, extra, spec):
     """旧 Full 在已通过语义与参数校验后补齐新引入的默认元数据。"""
     decoder = copy.deepcopy(saved["decoder_config"])
-    metadata = copy.deepcopy(saved["extra_metadata"])
+    metadata = copy.deepcopy(checkpoint_extra(saved["extra_metadata"]))
     if spec.tr_variant == "full":
         decoder.setdefault("condition_mode", "tactile_state")
         metadata.setdefault("tr_variant", "full")
@@ -269,7 +274,8 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
         if not _matches_checkpoint(saved, cfg, extra, spec):
             raise ValueError("checkpoint 训练配置或缓存来源与当前实验不一致")
         if evaluate:
-            print(json.dumps({"epoch": saved["epoch"], "tactile_refresh": tactile_refresh, "checkpoint": str(snapshot),
+            print(json.dumps({"epoch": saved["epoch"], "tr_version": spec.tr_version, "tr_variant": spec.tr_variant,
+                              "tactile_refresh": tactile_refresh, "checkpoint": str(snapshot),
                               "trainable_parameters": sum(x.size for x in jax.tree_util.tree_leaves(nnx.state(model, nnx.Param))),
                               **validate(model)}))
             return

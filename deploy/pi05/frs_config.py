@@ -145,7 +145,7 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     refresh = raw.get("tactile_refresh", "live")
     if refresh not in ("live", "frozen", "every_6"):
         raise ValueError("frs.tactile_refresh must be live, frozen, or every_6")
-    if refresh != "live" and (spec.tr_version != "TR-07" or spec.tr_variant != "full"):
+    if refresh != "live" and (not spec.aligned or spec.tr_variant != "full"):
         raise ValueError("non-live tactile refresh requires TR-07 full")
     noise_seed = raw.get("noise_seed", 0)
     if isinstance(noise_seed, bool) or not isinstance(noise_seed, Integral) or noise_seed < 0:
@@ -164,7 +164,7 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         raise ValueError(f"model.action_dim must be one of {valid_action_dims} for num_arms={spec.num_arms}")
     bypass = _boolean(raw.get("hard_low_gate_bypass", False), "frs.hard_low_gate_bypass")
     if bypass and not spec.supports_low_gate_bypass:
-        raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04")
+        raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or tactile-conditioned TR-07")
     if model.get("state_action_profile", "dual-arm-20x20") == "single-right-arm-7x10" and task != 0:
         raise ValueError("single-right-arm FRS deployment requires task=0")
     parse_task1_motion_gain_config(config)

@@ -75,6 +75,7 @@ class FRSChunkReady:
     uses_flow: bool = True
     noise_seed: int | None = None
     noise_trial_id: str | None = None
+    tr_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -502,12 +503,12 @@ class FRSRuntime:
             else task1_motion_gain
         )
         self.config = parse_frs_config(raw_config, config_path=config_path)
-        if self.config.tactile_refresh != "live" and (spec.tr_version != "TR-07" or spec.tr_variant != "full"):
+        if self.config.tactile_refresh != "live" and (not spec.aligned or spec.tr_variant != "full"):
             raise ValueError("non-live tactile refresh requires TR-07 full")
         if self.config.tactile_keys != spec.tactile_keys:
             raise ValueError("frs.tactile_keys do not match the TacFRS arm contract")
         if self.config.hard_low_gate_bypass and not spec.supports_low_gate_bypass:
-            raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04")
+            raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or tactile-conditioned TR-07")
         self.model, self.metadata = load_frs_checkpoint(self.config.checkpoint, spec=spec)
         self.encoder = load_tactile_encoder(self.config.tactile_encoder_checkpoint)
         encoder_config = tactile_clip_config_from_dict(self.encoder.metadata["tactile_clip_config"])
@@ -568,7 +569,7 @@ class FRSRuntime:
         )
         if self.config.hard_low_gate_bypass and self._gate_contract is None:
             raise ValueError(
-                "frs.hard_low_gate_bypass requires a single-arm TR-04 checkpoint"
+                "frs.hard_low_gate_bypass requires a single-arm TR-04 or tactile-conditioned TR-07 checkpoint"
             )
         learned_residual = self.spec.residual
         if learned_residual:
@@ -756,8 +757,7 @@ class FRSRuntime:
             raise ValueError(
                 f"TacFRS compact output must have shape {compact_endpoint.shape}, got {executed.shape}"
             )
-        if self.spec.aligned:
-            # TR-07 在归一化通道上预测 GT − VLA，后续统一限制相对冻结计划的修正量。
+        if self.spec.predicts_delta:
             executed = compact_endpoint + executed
         return endpoint.at[..., indices].set(executed), residual, gate_logits
 
@@ -898,6 +898,7 @@ class FRSRuntime:
             x_base=self._public(x_base_array),
             prediction_started_at=started,
             prediction_finished_at=time.time(),
+            tr_version=self.spec.tr_version,
             tr_variant=self.spec.tr_variant,
             uses_flow=self.spec.uses_flow,
             noise_seed=self.config.noise_seed if self.spec.uses_plan_condition else None,
@@ -1019,7 +1020,8 @@ class FRSRuntime:
             self._visible_tactile_index = action_index
             self._visible_refresh_bucket = bucket
         tactile = jnp.asarray(self._visible_tactile[None, ...], dtype=jnp.float32)
-        change = tactile_change_from_tokens(current[None, ...], self._episode_baseline[None, ...])
+        # 刷新消融中的 Gate 与解码器只看同一份可见触觉。
+        change = tactile_change_from_tokens(self._visible_tactile[None, -1], self._episode_baseline[None, ...])
         encode_finished = time.time()
         extra = self.metadata.get("extra_metadata")
         gate_contract = self._gate_contract

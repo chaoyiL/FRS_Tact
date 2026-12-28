@@ -946,9 +946,9 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
         if model.get("tactile_keys") != list(spec.tactile_keys):
             raise ValueError("触觉通道顺序与 num_arms 不匹配，源字段差异请用 rename_map")
         if not spec.aligned and "sampled_step_weight" in training:
-            raise ValueError("sampled_step_weight 仅适用于 TR-07")
+            raise ValueError("sampled_step_weight 仅适用于 TR-07 和 TR-07-residual")
         if spec.aligned and not 0 < _number(training, "sampled_step_weight", prefix="frs_training.", default=0.5) < 1:
-            raise ValueError("TR-07 的 sampled_step_weight 必须在 (0, 1) 内")
+            raise ValueError(f"{spec.tr_version} 的 sampled_step_weight 必须在 (0, 1) 内")
     loss_mode = training.get("loss_mode", "gt")
     from train.pi05_frs.utils.objective_schema import validate_uniform_objective
     validate_uniform_objective(
@@ -1463,8 +1463,8 @@ def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, eval
         raise ValueError("--ablation 仅供 TR-01、TR-02 和历史消融实验使用")
     if tactile_refresh not in ("live", "frozen", "every_6"):
         raise ValueError("非法触觉刷新模式")
-    if tactile_refresh != "live" and (not evaluate or spec.tr_version != "TR-07" or spec.tr_variant != "full"):
-        raise ValueError("非实时触觉刷新仅用于 TR-07 Full 离线评估")
+    if tactile_refresh != "live" and (not evaluate or not spec.aligned or spec.tr_variant != "full"):
+        raise ValueError("非实时触觉刷新仅用于两版 TR-07 Full 离线评估")
     validate_config(config, check_paths=not evaluate)
     from train.pi05_frs.training import train_or_evaluate
 

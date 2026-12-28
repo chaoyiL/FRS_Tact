@@ -115,7 +115,7 @@ def print_startup_summary(
         spec = deployment_spec(config)
         frs = section(config, "frs")
         print(
-            f"[startup] tacfrs={spec.tr_version} arms={spec.num_arms} "
+            f"[startup] tacfrs={spec.tr_version} variant={spec.tr_variant} arms={spec.num_arms} "
             f"output_per_arm={spec.output_dim_per_arm}"
         )
         if config.get("task", 0) == 1:

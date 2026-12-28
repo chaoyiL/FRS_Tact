@@ -69,6 +69,7 @@ def _chunk_trace(ready: FRSChunkReady) -> dict[str, Any]:
         "x_base": _immutable(ready.x_base),
         "prediction_started_at": ready.prediction_started_at,
         "prediction_finished_at": ready.prediction_finished_at,
+        "tr_version": ready.tr_version,
         "tr_variant": ready.tr_variant,
         "uses_flow": ready.uses_flow,
         "noise_seed": ready.noise_seed,
