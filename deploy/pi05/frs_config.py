@@ -142,6 +142,16 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     raw = _mapping(config.get("frs"), "frs")
     spec = deployment_spec(config)
     task = parse_task_switch(config)
+    refresh = raw.get("tactile_refresh", "live")
+    if refresh not in ("live", "frozen", "every_6"):
+        raise ValueError("frs.tactile_refresh must be live, frozen, or every_6")
+    if refresh != "live" and (spec.tr_version != "TR-07" or spec.tr_variant != "full"):
+        raise ValueError("non-live tactile refresh requires TR-07 full")
+    noise_seed = raw.get("noise_seed", 0)
+    if isinstance(noise_seed, bool) or not isinstance(noise_seed, Integral) or noise_seed < 0:
+        raise ValueError("frs.noise_seed must be a non-negative integer")
+    if not isinstance(raw.get("noise_trial_id", "default"), str) or not raw.get("noise_trial_id", "default"):
+        raise ValueError("frs.noise_trial_id must be a non-empty string")
     model = _mapping(config.get("model"), "model")
     if model.get("state_action_profile") != spec.profile:
         raise ValueError(f"num_arms={spec.num_arms} requires model.state_action_profile={spec.profile!r}")

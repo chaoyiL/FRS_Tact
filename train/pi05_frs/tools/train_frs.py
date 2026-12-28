@@ -47,7 +47,7 @@ LEROBOT_V3_DEFAULT_FEATURES = {
 }
 
 ROOT_KEYS = {
-    "tr_version", "num_arms", "output_dim_per_arm",
+    "tr_version", "tr_variant", "num_arms", "output_dim_per_arm",
     "checkpoint",
     "allow_download",
     "datasets",
@@ -1449,7 +1449,7 @@ def _positive_int(config: Mapping[str, Any], key: str, default: int) -> int:
     return _integer(config, key, prefix="frs_training.", default=default)
 
 
-def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, evaluate: bool = False) -> None:
+def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, evaluate: bool = False, tactile_refresh: str = "live") -> None:
     """仅显式消融入口可使用历史单臂配方或 TR-01/02。"""
     if "tr_version" not in config:
         if not ablation or config["frs_training"].get("loss_mode") != COMPOSITE_GATED_LOSS_MODE or evaluate:
@@ -1461,10 +1461,14 @@ def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, eval
     spec = TRSpec.from_config(config, allow_ablation=ablation)
     if ablation != (spec.tr_version in ABLATIONS):
         raise ValueError("--ablation 仅供 TR-01、TR-02 和历史消融实验使用")
+    if tactile_refresh not in ("live", "frozen", "every_6"):
+        raise ValueError("非法触觉刷新模式")
+    if tactile_refresh != "live" and (not evaluate or spec.tr_version != "TR-07" or spec.tr_variant != "full"):
+        raise ValueError("非实时触觉刷新仅用于 TR-07 Full 离线评估")
     validate_config(config, check_paths=not evaluate)
     from train.pi05_frs.training import train_or_evaluate
 
-    train_or_evaluate(config, spec, evaluate=evaluate)
+    train_or_evaluate(config, spec, evaluate=evaluate, tactile_refresh=tactile_refresh)
 
 
 def _train_historical_ablation(config: Mapping[str, Any]) -> None:
@@ -1596,9 +1600,12 @@ def main() -> None:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--check-schema", action="store_true", help="仅校验训练配置，无需 GPU 或数据")
     mode.add_argument("--evaluate", action="store_true", help="读取 output/best 并离线评估")
+    parser.add_argument("--eval-tactile-refresh", choices=("live", "frozen", "every_6"), default=None)
     parser.add_argument("--ablation", action="store_true", help="使用 TR-01/02 或历史单臂消融")
     parser.add_argument("--print-output", action="store_true")
     args = parser.parse_args()
+    if args.eval_tactile_refresh is not None and not args.evaluate:
+        parser.error("--eval-tactile-refresh 仅与 --evaluate 合用")
     config = load_config(args.config)
     if "tr_version" in config:
         spec = TRSpec.from_config(config, allow_ablation=args.ablation)
@@ -1620,7 +1627,7 @@ def main() -> None:
         return
     if args.print_output:
         parser.error("--print-output requires --check")
-    train_from_config(config, ablation=args.ablation, evaluate=args.evaluate)
+    train_from_config(config, ablation=args.ablation, evaluate=args.evaluate, tactile_refresh=args.eval_tactile_refresh or "live")
 
 
 if __name__ == "__main__":

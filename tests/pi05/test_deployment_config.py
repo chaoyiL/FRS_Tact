@@ -63,6 +63,21 @@ class DeploymentConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hard_low_gate_bypass"):
             load_deployment_config_bytes(yaml.safe_dump(payload).encode(), "frs")
 
+    def test_tactile_refresh_only_supports_full_tr07(self):
+        data = yaml.safe_load((ROOT / "configs/tacfrs.yaml").read_bytes())
+        for refresh in ("live", "frozen", "every_6"):
+            data["deploy"]["frs"]["tactile_refresh"] = refresh
+            load_deployment_config_bytes(yaml.safe_dump(data).encode(), "frs")
+        for variant, refresh in (("action_init", "frozen"), ("full", "bad")):
+            data["deploy"]["tr_variant"] = variant
+            data["deploy"]["frs"]["tactile_refresh"] = refresh
+            with self.assertRaisesRegex(ValueError, "tactile refresh|tactile_refresh"):
+                load_deployment_config_bytes(yaml.safe_dump(data).encode(), "frs")
+        shared = yaml.safe_load((ROOT / "configs/tacfrs_shared.yaml").read_bytes())
+        shared["deploy"]["tr_variant"] = "action_init"
+        with self.assertRaisesRegex(ValueError, "shared-v1"):
+            load_deployment_config_bytes(yaml.safe_dump(shared).encode(), "frs")
+
     def test_reject_client_hardware_overrides(self):
         for section, key in (("model", "camera_map"), ("control", "controller_frequency"),
                              ("control", "dispatch_lead_time_s"), ("control", "max_consecutive_unsafe_chunks"),

@@ -1,0 +1,104 @@
+"""TR-07 训练分派、噪声与触觉历史对齐。"""
+import unittest
+from unittest import mock
+
+import jax.numpy as jnp
+import numpy as np
+from flax import nnx
+
+from train.pi05_frs.training import batches
+from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches
+from train.pi05_frs.utils.tr_loss import loss_components
+from utils.tacfrs import TRSpec
+from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
+
+
+class FakePairs:
+    manifest = {"action_horizon": 3}
+    sources = [object()]
+
+    def batches_for_indices(self, indices, *, batch_size):
+        for start in range(0, len(indices), batch_size):
+            ix = np.asarray(indices[start:start + batch_size])
+            shape = (len(ix), 3, 10)
+            a = np.full(shape, 0.2, np.float32)
+            yield ix, np.full(shape, 4, np.float32), a, a + 0.3, np.zeros((len(ix), 7), np.float32)
+
+    def source_and_local_indices(self, ix):
+        return np.zeros_like(ix), ix
+
+    def metadata_values(self, ix, key):
+        return np.zeros_like(ix) if key == "episode_index" else ix * 4
+
+
+class FakeData:
+    pairs = FakePairs()
+
+    def aligned_conditions(self, ix, k, *, tactile_offsets=None):
+        return np.zeros((len(ix), 2, 2, 4), np.float32), np.zeros((len(ix), 7), np.float32)
+
+    def encode_cache_indices(self, ix):
+        return np.zeros((len(ix), 2, 2, 4), np.float32)
+
+
+class TrainingVariantTest(unittest.TestCase):
+    def model(self, output_mode="flow", condition_mode="tactile_state"):
+        return TactileConditionedFlowDecoder(DecoderConfig(
+            action_dim=9, action_horizon=3, tactile_window=2, gru_hidden_dim=4,
+            resnet_embedding_dim=4, model_dim=8, depth=1, num_heads=2,
+            num_tactile_tokens=2, state_conditioning=True, state_dim=7,
+            output_mode=output_mode, condition_mode=condition_mode,
+        ), rngs=nnx.Rngs(1))
+
+    def test_equal_base_gives_equal_losses_for_full_and_action_init(self):
+        data = FakeData()
+        full, action = (TRSpec("TR-07", 1, 9, v) for v in ("full", "action_init"))
+        _, batch = next(batches(data, np.array([1, 2]), action, {}, rng=np.random.default_rng(3)))
+        self.assertNotIn("z", batch)
+        m = self.model()
+        kwargs = dict(training={"aux_decode_steps": 2}, u=jnp.array([0.1, 0.8]), keep=jnp.array([True, False]))
+        left = loss_components(m, batch, spec=full, **kwargs)
+        right = loss_components(m, batch, spec=action, **kwargs)
+        for name in left:
+            np.testing.assert_allclose(left[name], right[name], rtol=1e-6)
+
+    def test_direct_residual_never_calls_flow(self):
+        spec = TRSpec("TR-07", 1, 9, "direct_residual")
+        _, batch = next(batches(FakeData(), np.array([1]), spec, {}, rng=np.random.default_rng(3)))
+        with mock.patch("train.pi05_frs.utils.tr_loss.flow.decode_actions", side_effect=AssertionError), \
+             mock.patch("train.pi05_frs.utils.tr_loss.flow.flow_matching_loss_per_sample", side_effect=AssertionError):
+            result = loss_components(self.model(output_mode="direct_residual"), batch, spec=spec, training={},
+                                     u=jnp.array([0.5]), keep=jnp.array([True]))
+        self.assertEqual(set(result), {"residual", "row_residual"})
+
+    def test_random_base_is_stable_per_plan_and_epoch(self):
+        spec = TRSpec("TR-07", 1, 9, "random_action_cond")
+        def collect(order, epoch, size):
+            found = {}
+            for ix, batch in batches(FakeData(), np.array(order), spec, {"seed": 42, "batch_size": size},
+                                     rng=np.random.default_rng(2), epoch=epoch):
+                self.assertNotIn("z", batch)
+                found.update(zip(ix, batch["flow_base"], strict=True))
+            return found
+        first, reordered, other = collect([1, 2], 1, 2), collect([2, 1], 1, 1), collect([1, 2], 2, 2)
+        np.testing.assert_array_equal(first[1], reordered[1])
+        self.assertFalse(np.array_equal(first[1], other[1]))
+        self.assertFalse(np.array_equal(first[1], first[2]))
+
+    def test_tactile_offsets_leave_state_at_live_row(self):
+        data = object.__new__(CachedTactileEmbeddingBatches)
+        data.pairs = type("Pairs", (), {"manifest": {"action_horizon": 20, "state_dim": 1}})()
+        data.tactile_window, data.history_stride, data.tactile_keys, data.resnet_embedding_dim = 2, 1, ["x"], 1
+        data._source_episode_frames = lambda ix: (np.zeros(len(ix), dtype=int), np.full(len(ix), 10), np.zeros(len(ix), dtype=int))
+        data._aligned_bounds = lambda *args: (np.zeros(1, dtype=int), np.full(1, 100))
+        data._embedding_caches = [type("Cache", (), {"get_many": lambda self, x: x[:, None, None].astype(np.float32)})()]
+        data._aligned_states = {0: np.arange(100, dtype=np.float32)[:, None]}
+        tactile, state = data.aligned_conditions([0], [17], tactile_offsets=[12])
+        np.testing.assert_array_equal(tactile[0, :, 0, 0], [21, 22])
+        self.assertEqual(state[0, 0], 27)
+        with self.assertRaises(ValueError):
+            data.aligned_conditions([0], [17], tactile_offsets=[18])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -199,6 +199,7 @@ def flow_matching_loss_per_sample(
     state: Array | None = None,
     state_keep_mask: Array | None = None,
     action_dimensions: int | None = None,
+    plan: Array | None = None,
 ) -> Array:
     x_base = project_action_dimensions(x_base, action_dimensions)
     target = project_action_dimensions(target, action_dimensions)
@@ -211,6 +212,7 @@ def flow_matching_loss_per_sample(
         tactile_seq,
         state=state,
         state_keep_mask=state_keep_mask,
+        **({"plan": plan} if plan is not None else {}),
     )
     residual = (predicted_velocity - target_velocity)[..., :action_dimensions]
     return jnp.mean(jnp.square(residual), axis=(1, 2))
@@ -1374,13 +1376,14 @@ def decode_euler(
     state: Array | None = None,
     state_keep_mask: Array | None = None,
     action_dimensions: int | None = None,
+    plan: Array | None = None,
 ) -> Array:
     x_base = project_action_dimensions(x_base, action_dimensions)
     if num_steps <= 0:
         raise ValueError(f"num_steps must be positive, got {num_steps}.")
     batch_size = x_base.shape[0]
     dt = jnp.asarray(1.0 / num_steps, dtype=jnp.float32)
-    condition = model.encode_condition(tactile_seq, state, state_keep_mask)
+    condition = model.encode_condition(tactile_seq, state, state_keep_mask, **({"plan": plan} if plan is not None else {}))
 
     def body(step: int, x_t: Array) -> Array:
         t = jnp.full((batch_size,), step * dt, dtype=jnp.float32)
@@ -1401,9 +1404,10 @@ def decode_fireflow(
     state: Array | None = None,
     state_keep_mask: Array | None = None,
     action_dimensions: int | None = None,
+    plan: Array | None = None,
 ) -> Array:
     x_base = project_action_dimensions(x_base, action_dimensions)
-    condition = model.encode_condition(tactile_seq, state, state_keep_mask)
+    condition = model.encode_condition(tactile_seq, state, state_keep_mask, **({"plan": plan} if plan is not None else {}))
     return fireflow_integrate_velocity(
         lambda x, t: project_action_dimensions(
             model.velocity_from_condition(x, t, condition), action_dimensions
@@ -1544,6 +1548,7 @@ def decode_actions(
     state: Array | None = None,
     state_keep_mask: Array | None = None,
     action_dimensions: int | None = None,
+    plan: Array | None = None,
 ) -> Array:
     if solver == "euler":
         return decode_euler(
@@ -1554,6 +1559,7 @@ def decode_actions(
             state=state,
             state_keep_mask=state_keep_mask,
             action_dimensions=action_dimensions,
+            plan=plan,
         )
     if solver == "fireflow":
         return decode_fireflow(
@@ -1564,6 +1570,7 @@ def decode_actions(
             state=state,
             state_keep_mask=state_keep_mask,
             action_dimensions=action_dimensions,
+            plan=plan,
         )
     raise ValueError(f"solver must be 'euler' or 'fireflow', got {solver!r}.")
 

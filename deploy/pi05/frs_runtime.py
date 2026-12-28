@@ -71,6 +71,10 @@ class FRSChunkReady:
     x_base: np.ndarray
     prediction_started_at: float
     prediction_finished_at: float
+    tr_variant: str = "full"
+    uses_flow: bool = True
+    noise_seed: int | None = None
+    noise_trial_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,12 @@ class FRSSteerResult:
     encode_finished_at: float
     decode_started_at: float
     decode_finished_at: float
+    tactile_refresh: str = "live"
+    tactile_index: int = 0
+    tactile_refreshed: bool = True
+    state_index: int = 0
+    monotonic_time: float = 0.0
+    missing_action_indices: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -109,6 +119,9 @@ class FRSConfig:
     max_normalized_delta_rms: float
     hard_low_gate_bypass: bool = False
     max_normalized_residual_abs: float | None = None
+    tactile_refresh: str = "live"
+    noise_seed: int = 0
+    noise_trial_id: str = "default"
 
 
 def _local_directory(value: Any, *, config_path: Path, name: str) -> Path:
@@ -292,7 +305,19 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
     hard_low_gate_bypass = raw.get("hard_low_gate_bypass", False)
     if type(hard_low_gate_bypass) is not bool:
         raise ValueError("frs.hard_low_gate_bypass must be a boolean")
+    tactile_refresh = raw.get("tactile_refresh", "live")
+    if tactile_refresh not in ("live", "frozen", "every_6"):
+        raise ValueError("frs.tactile_refresh must be live, frozen, or every_6")
+    noise_seed = raw.get("noise_seed", 0)
+    if isinstance(noise_seed, bool) or not isinstance(noise_seed, int) or noise_seed < 0:
+        raise ValueError("frs.noise_seed must be a non-negative integer")
+    noise_trial_id = raw.get("noise_trial_id", "default")
+    if not isinstance(noise_trial_id, str) or not noise_trial_id:
+        raise ValueError("frs.noise_trial_id must be a non-empty string")
     return FRSConfig(
+        tactile_refresh=tactile_refresh,
+        noise_seed=noise_seed,
+        noise_trial_id=noise_trial_id,
         checkpoint=_local_directory(raw["checkpoint"], config_path=config_path, name="FRS checkpoint"),
         tactile_encoder_checkpoint=_local_directory(
             raw["tactile_encoder_checkpoint"],
@@ -477,6 +502,8 @@ class FRSRuntime:
             else task1_motion_gain
         )
         self.config = parse_frs_config(raw_config, config_path=config_path)
+        if self.config.tactile_refresh != "live" and (spec.tr_version != "TR-07" or spec.tr_variant != "full"):
+            raise ValueError("non-live tactile refresh requires TR-07 full")
         if self.config.tactile_keys != spec.tactile_keys:
             raise ValueError("frs.tactile_keys do not match the TacFRS arm contract")
         if self.config.hard_low_gate_bypass and not spec.supports_low_gate_bypass:
@@ -666,8 +693,11 @@ class FRSRuntime:
         tactile: Any,
         *,
         state: jax.Array | None,
+        plan: jax.Array | None = None,
     ) -> jax.Array:
         kwargs: dict[str, Any] = {}
+        if plan is not None:
+            kwargs["plan"] = plan
         if state is not None:
             kwargs["state"] = state
         return decode_actions(
@@ -701,6 +731,8 @@ class FRSRuntime:
         indices = jnp.asarray(self.spec.indices, dtype=jnp.int32)
         endpoint = jnp.asarray(frozen_endpoint, dtype=jnp.float32)
         compact_endpoint = jnp.take(endpoint, indices, axis=-1)
+        if not self.spec.uses_tactile:
+            tactile = None
         if self._uses_learned_residual_gate():
             assert self._episode_baseline is not None
             executed, residual, gate_logits = infer_learned_residual_gate(
@@ -710,13 +742,15 @@ class FRSRuntime:
                 jnp.asarray(self._episode_baseline[None, ...], dtype=jnp.float32),
                 state=state,
             )
+        elif not self.spec.uses_flow:
+            executed = self.model.predict_direct_residual(compact_endpoint, tactile, state, None)
+            residual, gate_logits = None, None
         else:
             compact_base = jnp.take(jnp.asarray(x_base, dtype=jnp.float32), indices, axis=-1)
-            executed = self._decode_action_chunk(
-                compact_base,
-                tactile,
-                state=state,
-            )
+            kwargs = {"state": state}
+            if self.spec.uses_plan_condition:
+                kwargs["plan"] = compact_endpoint
+            executed = self._decode_action_chunk(compact_base, tactile, **kwargs)
             residual, gate_logits = None, None
         if executed.shape != compact_endpoint.shape:
             raise ValueError(
@@ -753,6 +787,9 @@ class FRSRuntime:
         self._x_base_device: jax.Array | None = None
         self._request_results: dict[int, tuple[int, int, bytes, FRSSteerResult]] = {}
         self._last_action_index: int | None = None
+        self._visible_tactile: np.ndarray | None = None
+        self._visible_tactile_index: int | None = None
+        self._visible_refresh_bucket: int | None = None
         self.last_diagnostics: FRSDiagnostics | None = None
         self.last_vla_normalized: np.ndarray | None = None
         self.last_frs_normalized: np.ndarray | None = None
@@ -778,8 +815,20 @@ class FRSRuntime:
         observation: Mapping[str, Any],
         task: str,
         normalized: Any,
+        *,
+        noise_key: str = "warmup",
     ) -> Any:
-        if self._uses_learned_residual_gate():
+        if self.spec.tr_variant == "random_action_cond":
+            # A separate, reproducible stream for each trial and chunk.  Only
+            # compact TR channels contain noise; padding never enters the model.
+            material = f"tacfrs-noise:{self.config.noise_seed}:{self.config.noise_trial_id}:{noise_key}".encode()
+            seed = int.from_bytes(hashlib.sha256(material).digest()[:16], "little")
+            result = np.zeros(np.shape(normalized), dtype=np.float32)
+            indices = np.asarray(self.spec.indices, dtype=np.intp)
+            noise = np.random.default_rng(seed).standard_normal(result.shape[:-1] + (len(indices),), dtype=np.float32)
+            result[..., indices] = noise
+            return result
+        if not self.spec.uses_reverse:
             return normalized
         return self.policy.reverse_action_chunk(
             observation,
@@ -825,7 +874,7 @@ class FRSRuntime:
             raise RuntimeError(f"active chunk {self._active_chunk_id} must be ended first")
         started = time.time()
         normalized = self.policy.predict_action_chunk(observation, task, seed=seed, num_steps=num_steps)
-        x_base = self._reverse_or_vla_base(observation, task, normalized)
+        x_base = self._reverse_or_vla_base(observation, task, normalized, noise_key=f"chunk:{chunk_id}")
         normalized_array = self._model_chunk(normalized, name="normalized pi0.5 actions")
         x_base_array = self._model_chunk(x_base, name="reverse-flow base")
         robot_actions = self._readonly(self.policy.unnormalize_actions(normalized_array))
@@ -849,6 +898,10 @@ class FRSRuntime:
             x_base=self._public(x_base_array),
             prediction_started_at=started,
             prediction_finished_at=time.time(),
+            tr_variant=self.spec.tr_variant,
+            uses_flow=self.spec.uses_flow,
+            noise_seed=self.config.noise_seed if self.spec.uses_plan_condition else None,
+            noise_trial_id=self.config.noise_trial_id if self.spec.uses_plan_condition else None,
         )
 
     def _require_active(self, chunk_id: int) -> None:
@@ -954,7 +1007,18 @@ class FRSRuntime:
         encode_started = time.time()
         current = self._readonly(self._encode_observation(observation))
         self.history.append(current)
-        tactile = jnp.asarray(self.history.window_tokens()[None, ...], dtype=jnp.float32)
+        refresh_mode = self.config.tactile_refresh
+        bucket = action_index // 6 if refresh_mode == "every_6" else action_index
+        refreshed = (
+            self._visible_tactile is None
+            or refresh_mode == "live"
+            or (refresh_mode == "every_6" and bucket != self._visible_refresh_bucket)
+        )
+        if refreshed:
+            self._visible_tactile = self.history.window_tokens().copy()
+            self._visible_tactile_index = action_index
+            self._visible_refresh_bucket = bucket
+        tactile = jnp.asarray(self._visible_tactile[None, ...], dtype=jnp.float32)
         change = tactile_change_from_tokens(current[None, ...], self._episode_baseline[None, ...])
         encode_finished = time.time()
         extra = self.metadata.get("extra_metadata")
@@ -1087,6 +1151,12 @@ class FRSRuntime:
             encode_finished_at=encode_finished,
             decode_started_at=decode_started,
             decode_finished_at=decode_finished,
+            tactile_refresh=refresh_mode,
+            tactile_index=self._visible_tactile_index,
+            tactile_refreshed=refreshed,
+            state_index=action_index,
+            monotonic_time=time.monotonic(),
+            missing_action_indices=tuple(range(0 if self._last_action_index is None else self._last_action_index + 1, action_index)),
         )
         self._request_results[request_id] = (chunk_id, action_index, tactile_hash, result)
         self._last_action_index = action_index

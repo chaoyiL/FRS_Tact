@@ -626,7 +626,8 @@ class CachedTactileEmbeddingBatches:
         return indices[valid]
 
     def aligned_conditions(
-        self, indices: Sequence[int] | np.ndarray, offsets: Sequence[int] | np.ndarray
+        self, indices: Sequence[int] | np.ndarray, offsets: Sequence[int] | np.ndarray,
+        *, tactile_offsets: Sequence[int] | np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return per-row tactile history and normalized state at t+k, for 0 <= k < H.
 
@@ -640,6 +641,9 @@ class CachedTactileEmbeddingBatches:
         offsets = integer_vector(offsets, label="offsets")
         if offsets.shape != indices.shape:
             raise ValueError(f"offsets must have one entry per index: {offsets.shape} != {indices.shape}")
+        tactile_offsets = offsets if tactile_offsets is None else integer_vector(tactile_offsets, label="tactile_offsets")
+        if tactile_offsets.shape != offsets.shape or np.any(tactile_offsets < 0) or np.any(tactile_offsets > offsets):
+            raise ValueError("tactile_offsets must satisfy 0 <= tactile_offsets <= offsets")
         horizon = int(self.pairs.manifest["action_horizon"])
         if horizon <= 0 or np.any(offsets < 0) or np.any(offsets >= horizon):
             raise ValueError(f"offsets must be in [0, {horizon})")
@@ -649,7 +653,7 @@ class CachedTactileEmbeddingBatches:
             raise ValueError("requested condition frame is outside the episode's action rows")
         current = frames + offsets
         history_offsets = np.arange(self.tactile_window - 1, -1, -1, dtype=np.int64) * self.history_stride
-        windows = np.maximum(current[:, None] - history_offsets, starts[:, None])
+        windows = np.maximum((frames + tactile_offsets)[:, None] - history_offsets, starts[:, None])
         tactile = np.empty(
             (len(indices), self.tactile_window, len(self.tactile_keys), self.resnet_embedding_dim),
             dtype=np.float32,

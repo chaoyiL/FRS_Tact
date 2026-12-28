@@ -31,6 +31,7 @@ class DecoderConfig:
     state_dim: int = 0
     decoder_input_version: int = DECODER_INPUT_VERSION
     output_mode: str = "flow"
+    condition_mode: str = "tactile_state"
     residual_bound: float = 0.5
     tactile_token_identity: bool = False
 
@@ -59,8 +60,14 @@ class DecoderConfig:
                 f"decoder_input_version must be {DECODER_INPUT_VERSION}, "
                 f"got {self.decoder_input_version}."
             )
-        if self.output_mode not in ("flow", "learned_residual_gate"):
+        if self.output_mode not in ("flow", "learned_residual_gate", "direct_residual"):
             raise ValueError(f"unsupported decoder output_mode: {self.output_mode!r}")
+        if self.condition_mode not in ("tactile_state", "state_only", "tactile_state_plan"):
+            raise ValueError(f"unsupported decoder condition_mode: {self.condition_mode!r}")
+        if self.condition_mode != "tactile_state" and not self.state_conditioning:
+            raise ValueError("state_only and tactile_state_plan require state conditioning")
+        if self.output_mode != "flow" and self.condition_mode != "tactile_state":
+            raise ValueError("non-flow outputs require tactile_state conditioning")
         if not math.isfinite(self.residual_bound) or self.residual_bound <= 0.0:
             raise ValueError(
                 f"residual_bound must be finite and positive, got {self.residual_bound}"
@@ -174,19 +181,23 @@ class TactileConditionedFlowDecoder(nnx.Module):
     def __init__(self, config: DecoderConfig, *, rngs: nnx.Rngs):
         self.config = config
         self.action_in = nnx.Linear(config.action_dim, config.model_dim, rngs=rngs)
-        self.time_mlp = TimeMLP(config.model_dim, rngs=rngs)
-        self.tactile_gru = SharedTactileGRU(
-            config.resnet_embedding_dim,
-            config.gru_hidden_dim,
-            rngs=rngs,
-        )
-        self.tactile_proj = nnx.Linear(config.gru_hidden_dim, config.model_dim, rngs=rngs)
-        if config.tactile_token_identity:
+        if config.output_mode != "direct_residual":
+            self.time_mlp = TimeMLP(config.model_dim, rngs=rngs)
+        if config.condition_mode != "state_only":
+            self.tactile_gru = SharedTactileGRU(
+                config.resnet_embedding_dim,
+                config.gru_hidden_dim,
+                rngs=rngs,
+            )
+            self.tactile_proj = nnx.Linear(config.gru_hidden_dim, config.model_dim, rngs=rngs)
+        if config.tactile_token_identity and config.condition_mode != "state_only":
             self.tactile_identity = nnx.Param(0.02 * jax.random.normal(rngs.params(), (config.num_tactile_tokens, config.model_dim)))
         if config.state_conditioning:
             self.state_norm = nnx.LayerNorm(config.state_dim, rngs=rngs)
             self.state_fc1 = nnx.Linear(config.state_dim, config.model_dim, rngs=rngs)
             self.state_fc2 = nnx.Linear(config.model_dim, config.model_dim, rngs=rngs)
+        if config.condition_mode == "tactile_state_plan":
+            self.plan_proj = nnx.Linear(config.action_dim, config.model_dim, rngs=rngs)
         blocks = [
             ConditionedTransformerBlock(
                 config.model_dim, config.num_heads, config.mlp_ratio, rngs=rngs
@@ -230,45 +241,88 @@ class TactileConditionedFlowDecoder(nnx.Module):
         hidden = self.tactile_gru(sequences)
         return hidden.reshape(batch_size, num_streams, self.config.gru_hidden_dim)
 
+    def encode_state_token(self, state: Array, state_keep_mask: Array | None = None) -> Array:
+        if state is None:
+            raise ValueError("state is required by this state-conditioned decoder.")
+        state = jnp.asarray(state, dtype=jnp.float32)
+        if state.ndim != 2 or state.shape[1] != self.config.state_dim:
+            raise ValueError(f"Expected state shape [B, {self.config.state_dim}], got {state.shape}.")
+        state_token = self.state_fc2(nnx.silu(self.state_fc1(self.state_norm(state))))
+        if state_keep_mask is not None:
+            state_keep_mask = jnp.asarray(state_keep_mask, dtype=state_token.dtype)
+            if state_keep_mask.shape != (state.shape[0],):
+                raise ValueError(f"Expected state_keep_mask shape {(state.shape[0],)}, got {state_keep_mask.shape}.")
+            state_token = state_token * state_keep_mask[:, None]
+        return state_token[:, None, :]
+
     def encode_condition(
         self,
-        tactile_seq: Array,
+        tactile_seq: Array | None,
         state: Array | None = None,
         state_keep_mask: Array | None = None,
+        *,
+        plan: Array | None = None,
     ) -> Array:
+        mode = self.config.condition_mode
+        if mode != "tactile_state_plan" and plan is not None:
+            raise ValueError("plan is only accepted for tactile_state_plan conditioning")
+        if mode == "state_only":
+            if tactile_seq is not None:
+                raise ValueError("state_only requires tactile_seq=None")
+            return self.encode_state_token(state, state_keep_mask)
+        if tactile_seq is None:
+            raise ValueError("tactile_seq is required for tactile conditioning")
         tactile = self.tactile_proj(self.encode_tactile_tokens(tactile_seq))
         if self.config.tactile_token_identity:
             tactile = tactile + self.tactile_identity[...][None, :, :]
         if not self.config.state_conditioning:
             return tactile
-        if state is None:
-            raise ValueError("state is required by this state-conditioned decoder.")
-        state = jnp.asarray(state, dtype=jnp.float32)
-        expected = (tactile.shape[0], self.config.state_dim)
-        if state.shape != expected:
-            raise ValueError(f"Expected state shape {expected}, got {state.shape}.")
-        state_token = self.state_fc2(nnx.silu(self.state_fc1(self.state_norm(state))))
-        if state_keep_mask is not None:
-            state_keep_mask = jnp.asarray(state_keep_mask, dtype=state_token.dtype)
-            if state_keep_mask.shape != (tactile.shape[0],):
-                raise ValueError(
-                    f"Expected state_keep_mask shape {(tactile.shape[0],)}, "
-                    f"got {state_keep_mask.shape}."
-                )
-            state_token = state_token * state_keep_mask[:, None]
-        return jnp.concatenate((state_token[:, None, :], tactile), axis=1)
+        state_token = self.encode_state_token(state, state_keep_mask)
+        if state_token.shape[0] != tactile.shape[0]:
+            raise ValueError("state and tactile batch sizes differ")
+        condition = jnp.concatenate((state_token, tactile), axis=1)
+        if mode == "tactile_state_plan":
+            expected = (tactile.shape[0], self.config.action_horizon, self.config.action_dim)
+            if plan is None or plan.shape != expected:
+                raise ValueError(f"Expected plan shape {expected}, got {None if plan is None else plan.shape}.")
+            plan_tokens = self.plan_proj(plan) + sequence_position_embedding(self.config.action_horizon, self.config.model_dim)[None, :, :]
+            condition = jnp.concatenate((condition, plan_tokens), axis=1)
+        return condition
 
     def __call__(
         self,
         x_t: Array,
         t: Array,
-        tactile_seq: Array,
+        tactile_seq: Array | None,
         *,
         state: Array | None = None,
         state_keep_mask: Array | None = None,
+        plan: Array | None = None,
     ) -> Array:
-        condition = self.encode_condition(tactile_seq, state, state_keep_mask)
+        if self.config.output_mode == "direct_residual":
+            raise ValueError("direct_residual does not provide a velocity head")
+        condition = self.encode_condition(tactile_seq, state, state_keep_mask, plan=plan)
         return self.velocity_from_condition(x_t, t, condition)
+
+    def predict_direct_residual(
+        self,
+        vla_action: Array,
+        tactile_seq: Array,
+        state: Array | None = None,
+        state_keep_mask: Array | None = None,
+    ) -> Array:
+        """Predict an unbounded residual from the frozen plan and current conditions."""
+        if self.config.output_mode != "direct_residual":
+            raise ValueError("predict_direct_residual requires output_mode='direct_residual'")
+        expected = (tactile_seq.shape[0], self.config.action_horizon, self.config.action_dim)
+        if vla_action.shape != expected:
+            raise ValueError(f"Expected VLA action shape {expected}, got {vla_action.shape}.")
+        condition = self.encode_condition(tactile_seq, state, state_keep_mask)
+        hidden = self.action_in(vla_action)
+        hidden = hidden + sequence_position_embedding(hidden.shape[1], self.config.model_dim)[None, :, :]
+        for block in self.blocks:
+            hidden = block(hidden, condition)
+        return self.action_out(self.out_norm(hidden))
 
     def velocity_from_condition(
         self,

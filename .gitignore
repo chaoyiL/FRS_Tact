@@ -43,12 +43,13 @@ env/
 # Unit test / coverage
 .pytest_cache/
 tests/
-# 仅纳入部署契约测试，保留本机实验测试目录的忽略规则。
+# 纳入正式测试，保留本机实验测试目录的忽略规则。
 !/tests/
 /tests/*
 !/tests/__init__.py
 !/tests/README.md
 !/tests/pi05/
+!/tests/pi05_frs/
 !/tests/rdp/
 !/tests/deco/
 !/tests/smolvla/

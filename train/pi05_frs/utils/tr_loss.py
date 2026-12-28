@@ -41,10 +41,45 @@ def loss_components(
         }
         return {name: weights[name] * jnp.mean(value) for name, value in terms.items()}
 
-    z = batch["z"]
     decode_weight = training.get("aux_decode_weight", 4.0)
     steps = training.get("aux_decode_steps", 10)
     solver = training.get("aux_decode_solver", "fireflow")
+    if spec.aligned:
+        # 整块和实时行共用同一初态、计划、流时间与状态丢弃掩码。
+        target = gt - a
+        beta = training.get("sampled_step_weight", 0.5)
+        rows = jnp.arange(a.shape[0]), batch["k"]
+        tactile = tactile if spec.uses_tactile else None
+        live = batch["live_tactile"] if spec.uses_tactile else None
+        live_state = batch["live_state"]
+        if not spec.uses_flow:
+            pred0 = model.predict_direct_residual(a, tactile, state, keep)
+            predk = model.predict_direct_residual(a, live, live_state, keep)
+            return {
+                "residual": (1 - beta) * jnp.mean(jnp.square(pred0 - target)),
+                "row_residual": beta * jnp.mean(jnp.square(predk[rows] - target[rows])),
+            }
+        base = batch["flow_base"]
+        if gt.shape != a.shape or gt.shape != base.shape or gt.shape[-1] != spec.action_dim:
+            raise ValueError("TR-07 的示范、VLA 和初态必须匹配同一紧凑动作块")
+        plan_args = {"plan": a} if spec.uses_plan_condition else {}
+        opts = dict(state_keep_mask=keep, num_steps=steps, solver=solver, **plan_args)
+        fm = flow.flow_matching_loss_per_sample(
+            model, base, target, u, tactile, state=state, state_keep_mask=keep, **plan_args,
+        )
+        end = flow.decode_actions(model, base, tactile, state=state, **opts)
+        time = u[:, None, None]
+        x = (1 - time) * base + time * target
+        live_v = model(x, u, live, state=live_state, state_keep_mask=keep, **plan_args)[rows]
+        live_end = flow.decode_actions(model, base, live, state=live_state, **opts)[rows]
+        return {
+            "fm": (1 - beta) * jnp.mean(fm),
+            "decode": (1 - beta) * decode_weight * jnp.mean(jnp.square(end - target)),
+            "row_fm": beta * jnp.mean(jnp.square(live_v - (target - base)[rows])),
+            "row_decode": beta * decode_weight * jnp.mean(jnp.square(live_end - target[rows])),
+        }
+
+    z = batch["z"]
     if spec.tr_version == "TR-01":
         gt_loss = flow.gt_supervised_loss_per_sample(
             model, z, gt, u, tactile, state=state, state_keep_mask=keep,
@@ -56,31 +91,6 @@ def loss_components(
             model, z, a, u, tactile, state=state, state_keep_mask=keep,
         )
         return {"vla_fm": jnp.mean(vla_loss)}
-
-    if spec.aligned:
-        # 两路条件共享从 Z 到归一化残差的同一条流，实时条件只监督第 k 行。
-        if gt.shape != a.shape or gt.shape != z.shape or gt.shape[-1] != spec.action_dim:
-            raise ValueError("TR-07 的示范、VLA 和反演结果必须匹配同一紧凑动作块")
-        target = gt - a
-        beta = training.get("sampled_step_weight", 0.5)
-        opts = dict(state_keep_mask=keep, num_steps=steps, solver=solver)
-        fm = flow.flow_matching_loss_per_sample(
-            model, z, target, u, tactile, state=state, state_keep_mask=keep,
-        )
-        end = flow.decode_actions(model, z, tactile, state=state, **opts)
-
-        rows = jnp.arange(z.shape[0]), batch["k"]
-        time = u[:, None, None]
-        x = (1 - time) * z + time * target
-        live, live_state = batch["live_tactile"], batch["live_state"]
-        live_v = model(x, u, live, state=live_state, state_keep_mask=keep)[rows]
-        live_end = flow.decode_actions(model, z, live, state=live_state, **opts)[rows]
-        return {
-            "fm": (1 - beta) * jnp.mean(fm),
-            "decode": (1 - beta) * decode_weight * jnp.mean(jnp.square(end - target)),
-            "row_fm": beta * jnp.mean(jnp.square(live_v - (target - z)[rows])),
-            "row_decode": beta * decode_weight * jnp.mean(jnp.square(live_end - target[rows])),
-        }
 
     low = training.get("rank_low_gate_threshold", 0.3)
     high = training.get("rank_high_gate_threshold", 0.7)

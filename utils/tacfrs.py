@@ -11,6 +11,7 @@ METHODS = {
     "TR-07": "aligned_residual_flow",
 }
 ABLATIONS = {"TR-01": "gt_flow", "TR-02": "vla_flow"}
+TR_VARIANTS = frozenset({"full", "action_init", "direct_residual", "state_only", "random_action_cond"})
 
 
 @dataclass(frozen=True)
@@ -20,10 +21,15 @@ class TRSpec:
     tr_version: str
     num_arms: int
     output_dim_per_arm: int
+    tr_variant: str = "full"
 
     def __post_init__(self) -> None:
         if not isinstance(self.tr_version, str) or self.tr_version not in METHODS | ABLATIONS:
             raise ValueError(f"未知的 TacFRS 版本 {self.tr_version!r}")
+        if not isinstance(self.tr_variant, str) or self.tr_variant not in TR_VARIANTS:
+            raise ValueError(f"未知的 TacFRS 变体 {self.tr_variant!r}")
+        if self.tr_variant != "full" and self.tr_version != "TR-07":
+            raise ValueError("非默认 tr_variant 仅支持 TR-07")
         if type(self.num_arms) is not int or self.num_arms not in (1, 2):
             raise ValueError("num_arms 必须为 1 或 2")
         if type(self.output_dim_per_arm) is not int or self.output_dim_per_arm not in (9, 10):
@@ -31,7 +37,7 @@ class TRSpec:
 
     @classmethod
     def from_config(cls, section: Mapping[str, Any], *, allow_ablation: bool = False) -> "TRSpec":
-        spec = cls(section.get("tr_version"), section.get("num_arms"), section.get("output_dim_per_arm"))
+        spec = cls(section.get("tr_version"), section.get("num_arms"), section.get("output_dim_per_arm"), section.get("tr_variant", "full"))
         if spec.tr_version in ABLATIONS and not allow_ablation:
             raise ValueError(f"{spec.tr_version} 仅供消融实验使用")
         return spec
@@ -53,6 +59,30 @@ class TRSpec:
     def aligned(self) -> bool:
         """TR-07 从反演结果解码残差，按当前执行行对齐观测。"""
         return self.tr_version == "TR-07"
+
+    @property
+    def uses_reverse(self) -> bool:
+        return not self.residual and self.tr_variant not in ("action_init", "direct_residual", "random_action_cond")
+
+    @property
+    def uses_flow(self) -> bool:
+        return not self.residual and self.tr_variant != "direct_residual"
+
+    @property
+    def uses_tactile(self) -> bool:
+        return self.tr_variant != "state_only"
+
+    @property
+    def uses_plan_condition(self) -> bool:
+        return self.tr_variant == "random_action_cond"
+
+    @property
+    def output_mode(self) -> str:
+        return "learned_residual_gate" if self.residual else ("direct_residual" if not self.uses_flow else "flow")
+
+    @property
+    def condition_mode(self) -> str:
+        return "state_only" if not self.uses_tactile else ("tactile_state_plan" if self.uses_plan_condition else "tactile_state")
 
     @property
     def supports_low_gate_bypass(self) -> bool:
@@ -95,7 +125,8 @@ class TRSpec:
             "tr_version": self.tr_version,
             "num_arms": self.num_arms,
             "output_dim_per_arm": self.output_dim_per_arm,
-            "loss_mode": (METHODS | ABLATIONS)[self.tr_version],
+            "loss_mode": "aligned_direct_residual" if self.tr_variant == "direct_residual" else (METHODS | ABLATIONS)[self.tr_version],
+            "tr_variant": self.tr_variant,
             "steered_action_dim": self.action_dim,
             "action_indices": list(self.indices),
             "gripper_policy": "vla" if self.output_dim_per_arm == 9 else "tr",
@@ -108,10 +139,12 @@ class TRSpec:
         if not isinstance(extra, Mapping) or not isinstance(decoder, Mapping):
             raise ValueError("TacFRS checkpoint 缺少 extra_metadata 或 decoder_config")
         for key, value in self.metadata.items():
-            if type(extra.get(key)) is not type(value) or extra[key] != value:
-                raise ValueError(f"TacFRS checkpoint {key} 不匹配，期望 {value!r}，实际 {extra.get(key)!r}")
+            actual = extra.get(key, "full" if key == "tr_variant" else None)
+            if type(actual) is not type(value) or actual != value:
+                raise ValueError(f"TacFRS checkpoint {key} 不匹配，期望 {value!r}，实际 {actual!r}")
         expected = {
-            "output_mode": "learned_residual_gate" if self.residual else "flow",
+            "output_mode": self.output_mode,
+            "condition_mode": self.condition_mode,
             "action_dim": self.action_dim,
             "num_tactile_tokens": self.num_arms * 2,
             "state_conditioning": True,
@@ -119,5 +152,5 @@ class TRSpec:
             "tactile_token_identity": False,
         }
         for key, value in expected.items():
-            if decoder.get(key) != value:
+            if decoder.get(key, "tactile_state" if key == "condition_mode" else None) != value:
                 raise ValueError(f"TacFRS decoder_config.{key} 不匹配，期望 {value!r}")

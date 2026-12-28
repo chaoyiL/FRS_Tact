@@ -1,6 +1,7 @@
 # 单任务 TacFRS。训练路径相对仓库根目录。训练数据映射仅用于训练。部署时相机由机器人服务端指定。
 train:
   tr_version: TR-07  # TR-04 / TR-06 / TR-07（无门控残差流）
+  tr_variant: full  # TR-07: full / action_init / direct_residual / state_only / random_action_cond
   num_arms: 1
   output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
   checkpoint: checkpoints/model/pi05_task3_0830_1w
@@ -92,6 +93,7 @@ train:
 # 部署独立读取此段。相对资产路径以本文件所在目录为基准。
 deploy:
   tr_version: TR-07  # TR-04 / TR-06 / TR-07（无门控残差流）
+  tr_variant: full  # TR-07: full / action_init / direct_residual / state_only / random_action_cond
   num_arms: 1
   output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
   checkpoint: ../checkpoints/model/pi05_task3_0830_1w
@@ -114,6 +116,7 @@ deploy:
     tactile_encoder_checkpoint: ../checkpoints/encoder/encoder_ckpt_0824
     tactile_window_divisor: 5
     history_stride: 3
+    tactile_refresh: live  # TR-07 full 评测可选 frozen / every_6
     reverse_steps: 50
     reverse_solver: slerpflow
     decode_steps: 10

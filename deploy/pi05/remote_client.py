@@ -69,6 +69,10 @@ def _chunk_trace(ready: FRSChunkReady) -> dict[str, Any]:
         "x_base": _immutable(ready.x_base),
         "prediction_started_at": ready.prediction_started_at,
         "prediction_finished_at": ready.prediction_finished_at,
+        "tr_variant": ready.tr_variant,
+        "uses_flow": ready.uses_flow,
+        "noise_seed": ready.noise_seed,
+        "noise_trial_id": ready.noise_trial_id,
     }
 
 
@@ -86,6 +90,12 @@ def _steer_trace(result: FRSSteerResult, request: FRSSteerRequest) -> dict[str, 
         "selected_normalized": _immutable(result.selected_normalized),
         "selected_action": _immutable(result.selected_action),
         "tactile_sequence_length": result.tactile_sequence_length,
+        "tactile_refresh": result.tactile_refresh,
+        "tactile_index": result.tactile_index,
+        "tactile_refreshed": result.tactile_refreshed,
+        "state_index": result.state_index,
+        "monotonic_time": result.monotonic_time,
+        "missing_action_indices": list(result.missing_action_indices),
         "encode_started_at": result.encode_started_at,
         "encode_finished_at": result.encode_finished_at,
         "decode_started_at": result.decode_started_at,

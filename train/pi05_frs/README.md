@@ -31,6 +31,24 @@ TR-01（示范 FM 和可选端点）、TR-02（VLA FM）只允许训练入口显
 
 TR-07 记录 `fm`、`decode`、`row_fm`、`row_decode` 四个损失分量及总和。训练无需首帧基线，Gate 阈值和 Safety、Rank、Repair 参数仅用于 TR-04。旧版 TR-07 的 `aligned_composite` 权重预测完整动作，训练恢复和部署都会拒绝加载。切换时请使用新的输出目录并关闭续训。
 
+## TR-07 五项消融
+
+单任务配置的 `train.tr_variant` 与 `deploy.tr_variant` 必须一致。`full` 是对照；下表四个训练变体使用独立的输出目录和权重，不得跨变体续训或加载。第五项只改变 Full 的评测触觉刷新规则。它们不属于旧的 `--ablation` 配方。
+
+| 设置 | 初态与条件 | 输出 |
+| --- | --- | --- |
+| `action_init` | 归一化 VLA 动作作为流初态，触觉和状态作条件 | 积分得到残差 |
+| `direct_residual` | 以 VLA 动作、触觉和状态为输入 | 单次前向直接预测残差 |
+| `state_only` | 反演初态，仅以状态作条件 | 积分得到残差 |
+| `random_action_cond` | 独立高斯初态，以触觉、状态和 VLA 计划作条件 | 积分得到残差 |
+| `full` + 刷新规则 | 反演初态，触觉与状态作条件 | 积分得到残差；只改变评测输入 |
+
+`random_action_cond` 在线用 `deploy.frs.noise_seed`（默认 0）、`noise_trial_id`（默认 `default`）和块编号派生独立初态；不同试次应设置不同试次标识。
+
+各组均在紧凑通道上学习 `G - A`，推理时加回一次 VLA 计划 A。`action_init`、`direct_residual` 和 `random_action_cond` 在线不反演；共享的 Full 缓存仍可能含预计算反演结果。每个任务应沿用对应 Full 的数据筛选、轨迹划分和缓存来源，并将 `train.frs_training.output` 和 `deploy.frs.checkpoint` 分别指向该变体。训练配置路径相对仓库根目录，部署路径相对 YAML 文件。
+
+触觉刷新通过 `deploy.frs.tactile_refresh` 设置为 `live`、`frozen` 或 `every_6`，后两种仅用于 TR-07 `full`。离线评测使用 `--evaluate --eval-tactile-refresh`，训练期间验证始终采用实时触觉；该抽样行验证不等同于逐行完整回放。任务、频率和实验记录要求见[五项消融计划](../../docs/ablation_plan.md)。
+
 ## 训练和离线验证
 
 从仓库根目录运行。示例需要本地 LeRobot v3 数据、含 `params/` 的 π0.5 权重、训练使用的 `norm_stats.json` 和冻结的触觉编码器。训练路径以仓库为基准，部署相对路径以 YAML 所在目录为基准。

@@ -10,6 +10,8 @@ class SharedFRSSpec(TRSpec):
     """Shared v1 corrects pose on the native arms and keeps both VLA grippers."""
 
     def __post_init__(self) -> None:
+        if self.tr_variant != "full":
+            raise ValueError("shared-v1 does not support TR variants")
         if self.tr_version != "shared-v1":
             raise ValueError("Expected shared-v1")
         if type(self.num_arms) is not int or self.num_arms not in (1, 2):

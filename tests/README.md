@@ -1,8 +1,9 @@
-# 部署配置测试
+# 测试入口
 
-从客户端仓库根目录运行。以下命令使用各模块环境，不需要权重、令牌或机器人。现有工作区与干净检出目录均需先按模块说明准备对应环境。
+从客户端仓库根目录运行。以下命令使用各模块环境，不需要权重、令牌或机器人。π0.5 FRS 测试还验证单任务消融的损失、条件输入及训练和部署求解器一致性。现有工作区与干净检出目录均需先按模块说明准备对应环境。
 
 ```bash
+PYTHONPATH="$PWD/train/pi05_frs/src:$PWD" PYTHONSAFEPATH=1 train/pi05_frs/.venv/bin/python -m unittest discover -s tests/pi05_frs -p 'test_*.py' -t .
 deploy/pi05/.venv/bin/python -m unittest discover -s tests/pi05 -p 'test_*.py' -t .
 deploy/RDP/.venv/bin/python -m unittest discover -s tests/rdp -p 'test_*.py' -t .
 deploy/RDP/.venv/bin/python -m unittest discover -s tests/deco -p 'test_*.py' -t .

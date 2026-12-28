@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import copy
 import dataclasses
 import json
 import math
@@ -79,17 +80,36 @@ def _conditions(config, spec):
     )
 
 
-def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False):
+def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoch=0, tactile_refresh="live"):
     """验证用固定的 k。TR-07 训练每次访问重新抽 k，起点索引始终指向同一 A、Z 和 GT。"""
     pairs = data.pairs
     horizon = pairs.manifest["action_horizon"]
     for ix, z, a, gt, state in pairs.batches_for_indices(indices, batch_size=hp.get("batch_size", 64)):
         batch = {"vla": a[..., spec.indices], "gt": gt[..., spec.indices]}
-        if not spec.residual:
+        if not spec.residual and not spec.aligned:
             batch["z"] = z[..., spec.indices]
+        if spec.aligned and spec.uses_flow:
+            if spec.tr_variant == "random_action_cond":
+                sources, _ = pairs.source_and_local_indices(ix)
+                episodes = pairs.metadata_values(ix, "episode_index")
+                frames = pairs.metadata_values(ix, "dataset_index")
+                seed = int(hp.get("seed", 42))
+                batch["flow_base"] = np.stack([
+                    np.random.default_rng(np.random.SeedSequence(
+                        [seed, 0 if validation else int(epoch), int(source), int(episode), int(frame)]
+                    )).standard_normal(batch["vla"].shape[1:], dtype=np.float32)
+                    for source, episode, frame in zip(sources, episodes, frames, strict=True)
+                ])
+            elif spec.tr_variant == "action_init":
+                batch["flow_base"] = batch["vla"]
+            else:
+                batch["flow_base"] = z[..., spec.indices]
         if validation or spec.aligned:
             k = rng.integers(0, horizon, len(ix), dtype=np.int32)
-            live_t, live_s = data.aligned_conditions(ix, k)
+            tactile_k = k if tactile_refresh == "live" else (
+                np.zeros_like(k) if tactile_refresh == "frozen" else (k // 6) * 6
+            )
+            live_t, live_s = data.aligned_conditions(ix, k, tactile_offsets=tactile_k)
             batch.update(k=k, live_tactile=live_t, live_state=live_s)
         if spec.residual:
             batch["baseline"] = data.baseline_tokens_for_cache_indices(ix)
@@ -111,19 +131,24 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False):
         yield ix, batch
 
 
-def _make_validator(data, indices, spec, hp):
+def _make_validator(data, indices, spec, hp, *, tactile_refresh="live"):
     @nnx.jit
     def decode(model, batch):
-        tactile, state = batch["live_tactile"], batch["live_state"]
+        tactile, state = (batch["live_tactile"] if spec.uses_tactile else None), batch["live_state"]
         if spec.residual:
             actions, _, _ = infer_learned_residual_gate(
                 model, batch["vla"], tactile, batch["baseline"], state=state,
             )
         else:
-            actions = flow.decode_actions(
-                model, batch["z"], tactile, state=state, num_steps=hp.get("validation_steps", 10),
-                solver=hp.get("aux_decode_solver", "fireflow"),
-            )
+            if spec.aligned and not spec.uses_flow:
+                actions = model.predict_direct_residual(batch["vla"], tactile, state, None)
+            else:
+                base = batch["flow_base"] if spec.aligned else batch["z"]
+                plan_args = {"plan": batch["vla"]} if spec.uses_plan_condition else {}
+                actions = flow.decode_actions(
+                    model, base, tactile, state=state, num_steps=hp.get("validation_steps", 10),
+                    solver=hp.get("aux_decode_solver", "fireflow"), **plan_args,
+                )
             if spec.aligned:
                 actions = batch["vla"] + actions
         return actions[jax.numpy.arange(actions.shape[0]), batch["k"]]
@@ -132,7 +157,7 @@ def _make_validator(data, indices, spec, hp):
         # 固定独立随机流，让每轮以及不同模型评估同一批 (t, k)。
         rng = np.random.default_rng([hp.get("seed", 42), 0])
         errors = []
-        for _, batch in batches(data, indices, spec, hp, rng=rng, validation=True):
+        for _, batch in batches(data, indices, spec, hp, rng=rng, validation=True, tactile_refresh=tactile_refresh):
             rows = np.arange(len(batch["k"])), batch["k"]
             got = np.asarray(decode(model, batch))
             target, vla = batch["gt"][rows], batch["vla"][rows]
@@ -165,6 +190,14 @@ def _metadata(config, data, spec):
             "frs_training": {k: v for k, v in hp.items() if k not in ("resume", "resume_from", "output")},
         },
     }
+    if spec.aligned:
+        extra.update(
+            initial_state={"full": "reverse", "action_init": "action", "direct_residual": "none",
+                           "state_only": "reverse", "random_action_cond": "independent_normal"}[spec.tr_variant],
+            uses_reverse=spec.uses_reverse, uses_flow=spec.uses_flow,
+            output_target="residual", condition_mode=spec.condition_mode,
+            noise_seed_strategy="seed_epoch_source_episode_frame" if spec.uses_plan_condition else None,
+        )
     if not spec.aligned:
         extra.update(
             gate_tau=hp.get("gate_tau", 0.5),
@@ -178,16 +211,34 @@ def _metadata(config, data, spec):
     return extra
 
 
-def train_or_evaluate(config: Mapping[str, Any], spec: TRSpec, *, evaluate: bool = False) -> None:
+def _matches_checkpoint(saved, cfg, extra, spec):
+    """旧 Full 在已通过语义与参数校验后补齐新引入的默认元数据。"""
+    decoder = copy.deepcopy(saved["decoder_config"])
+    metadata = copy.deepcopy(saved["extra_metadata"])
+    if spec.tr_variant == "full":
+        decoder.setdefault("condition_mode", "tactile_state")
+        metadata.setdefault("tr_variant", "full")
+        nested = metadata.get("training_configuration")
+        expected_nested = extra.get("training_configuration")
+        if isinstance(nested, dict) and isinstance(expected_nested, dict):
+            if "tr_variant" in expected_nested:
+                nested.setdefault("tr_variant", "full")
+        for key in ("initial_state", "uses_reverse", "uses_flow", "output_target", "condition_mode", "noise_seed_strategy"):
+            if key in extra:
+                metadata.setdefault(key, extra[key])
+    return decoder == dataclasses.asdict(cfg) and metadata == extra
+
+
+def train_or_evaluate(config: Mapping[str, Any], spec: TRSpec, *, evaluate: bool = False, tactile_refresh: str = "live") -> None:
     """从已校验配置训练或离线验证，只从相同实验的完整 epoch 恢复。"""
     data = _conditions(config, spec)
     try:
-        _run(config, data, spec, evaluate=evaluate)
+        _run(config, data, spec, evaluate=evaluate, tactile_refresh=tactile_refresh)
     finally:
         data.close()
 
 
-def _run(config, data, spec, *, evaluate):
+def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
     hp, model_cfg = config["frs_training"], config["model"]
     output = resolve_local_path(hp["output"])
     seed, epochs = hp.get("seed", 42), hp.get("epochs", 300)
@@ -202,10 +253,10 @@ def _run(config, data, spec, *, evaluate):
         model_dim=hp.get("model_dim", 256), depth=hp.get("depth", 6),
         num_heads=hp.get("num_heads", 4), mlp_ratio=hp.get("mlp_ratio", 4),
         state_conditioning=True, state_dim=spec.state_dim, num_tactile_tokens=2 * spec.num_arms,
-        output_mode="learned_residual_gate" if spec.residual else "flow",
+        output_mode=spec.output_mode, condition_mode=spec.condition_mode,
         residual_bound=extra["residual_bound"] if spec.residual else 0.5,
     )
-    validate = _make_validator(data, val, spec, hp)
+    validate = _make_validator(data, val, spec, hp, tactile_refresh=tactile_refresh)
     start, best = 1, math.inf
     resume = hp.get("resume_from") or hp.get("resume")
     if evaluate or resume:
@@ -215,15 +266,18 @@ def _run(config, data, spec, *, evaluate):
         snapshot = checkpoint.resolve_checkpoint_snapshot(path)
         model, saved = checkpoint.load_checkpoint(snapshot)
         spec.validate_checkpoint(saved)
-        if saved["decoder_config"] != dataclasses.asdict(cfg) or saved["extra_metadata"] != extra:
+        if not _matches_checkpoint(saved, cfg, extra, spec):
             raise ValueError("checkpoint 训练配置或缓存来源与当前实验不一致")
         if evaluate:
-            print(json.dumps({"epoch": saved["epoch"], **validate(model)}))
+            print(json.dumps({"epoch": saved["epoch"], "tactile_refresh": tactile_refresh, "checkpoint": str(snapshot),
+                              "trainable_parameters": sum(x.size for x in jax.tree_util.tree_leaves(nnx.state(model, nnx.Param))),
+                              **validate(model)}))
             return
         start = saved["epoch"] + 1
         if (output / "best").exists():
             _, previous = checkpoint.load_checkpoint(output / "best")
-            if previous["extra_metadata"] != extra:
+            spec.validate_checkpoint(previous)
+            if not _matches_checkpoint(previous, cfg, extra, spec):
                 raise ValueError("已有 best 来自其他实验")
             best = previous["metrics"]["selection_mse"]
     else:
@@ -247,12 +301,13 @@ def _run(config, data, spec, *, evaluate):
 
     step = make_train_step(spec, hp, model_cfg.get("state_dropout_rate", 0.0))
     output.mkdir(parents=True, exist_ok=True)
-    print(f"{spec} train={len(train)} val={len(val)} steps/epoch={steps}", flush=True)
+    parameter_count = sum(x.size for x in jax.tree_util.tree_leaves(nnx.state(model, nnx.Param)))
+    print(f"{spec} train={len(train)} val={len(val)} steps/epoch={steps} trainable_parameters={parameter_count}", flush=True)
     history = output / "history.csv"
     for epoch in range(start, epochs + 1):
         order, offsets = [np.random.default_rng(key) for key in np.random.SeedSequence([seed, epoch]).spawn(2)]
         totals = {}
-        for i, (indices, batch) in enumerate(batches(data, order.permutation(train), spec, hp, rng=offsets)):
+        for i, (indices, batch) in enumerate(batches(data, order.permutation(train), spec, hp, rng=offsets, epoch=epoch)):
             key = jax.random.fold_in(jax.random.key(seed), (epoch - 1) * steps + i)
             values = jax.device_get(step(model, optimizer, batch, key))
             if not np.isfinite(values["total"]):
