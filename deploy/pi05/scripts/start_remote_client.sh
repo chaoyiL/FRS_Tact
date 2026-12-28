@@ -7,11 +7,14 @@ MODE="frs"
 CONFIG=""
 TOKEN_FILE="${VB3_TOKEN_FILE:-/home/typhon/vb3_robot_server/token_list.txt}"
 CHECK_ONLY=false
+MANUAL_TILT_ONLY=false
 MAX_ITERATIONS=""
 
 usage() {
     cat <<'EOF'
-Usage: bash deploy/pi05/scripts/start_remote_client.sh --config PATH [--mode pi05|frs] [--check] [--max-iterations N]
+Usage: bash deploy/pi05/scripts/start_remote_client.sh --config PATH [--mode pi05|frs] [--check] [--max-iterations N] [--manual-tilt-only]
+
+  --manual-tilt-only  Test the manual trajectory without loading a model (pi05 mode only)
 
 Environment overrides:
   VB_ROBOT_TOKEN    Robot authentication token
@@ -26,6 +29,7 @@ EOF
 while (( $# > 0 )); do
     case "$1" in
         --check) CHECK_ONLY=true; shift ;;
+        --manual-tilt-only) MANUAL_TILT_ONLY=true; shift ;;
         --mode)
             (( $# >= 2 )) || { echo "--mode requires a value" >&2; exit 2; }
             MODE="$2"; shift 2 ;;
@@ -56,6 +60,11 @@ case "${MODE}" in
         ;;
     *) echo "Unsupported mode: ${MODE}" >&2; exit 2 ;;
 esac
+
+if [[ "${MANUAL_TILT_ONLY}" == true && "${MODE}" != pi05 ]]; then
+    echo "--manual-tilt-only requires --mode pi05" >&2
+    exit 2
+fi
 
 if [[ -n "${MODE_PYTHON}" ]]; then
     PYTHON_BIN="${MODE_PYTHON}"
@@ -93,8 +102,8 @@ if [[ "${CHECK_ONLY}" == true ]]; then
 from pathlib import Path
 import sys
 from deploy.pi05.deployment import load_deployment_config
-from utils.tacfrs import TRSpec
-print(TRSpec.from_config(load_deployment_config(Path(sys.argv[1]), "frs")))
+from deploy.pi05.frs_spec import deployment_spec
+print(deployment_spec(load_deployment_config(Path(sys.argv[1]), "frs")))
 ' "${CONFIG}"
     fi
     echo "mode=${MODE}"
@@ -102,6 +111,7 @@ print(TRSpec.from_config(load_deployment_config(Path(sys.argv[1]), "frs")))
     echo "token_source=${token_source}"
     echo "python=${PYTHON_BIN}"
     echo "entrypoint=${ENTRYPOINT}"
+    echo "manual_tilt_only=${MANUAL_TILT_ONLY}"
     exit 0
 fi
 
@@ -109,6 +119,9 @@ export PYTHONUNBUFFERED=1
 export PYTHONPATH="${DEPLOY_ROOT}/src:${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 CONFIG_ABSOLUTE="$(cd "$(dirname "${CONFIG}")" && pwd)/$(basename "${CONFIG}")"
 PYTHON_ARGS=(-m "${ENTRYPOINT}" --config "${CONFIG_ABSOLUTE}")
+if [[ "${MANUAL_TILT_ONLY}" == true ]]; then
+    PYTHON_ARGS+=(--manual-tilt-only)
+fi
 if [[ -n "${MAX_ITERATIONS}" ]]; then
     PYTHON_ARGS+=(--max-iterations "${MAX_ITERATIONS}")
 fi

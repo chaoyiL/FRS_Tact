@@ -1,6 +1,6 @@
 # Pi0.5 部署：纯视觉与 FRS
 
-本目录提供纯视觉 Pi0.5 和使用触觉的单任务 TacFRS 客户端。
+本目录提供纯视觉 Pi0.5、单任务 TacFRS 和四任务共享 FRS 客户端。
 TacFRS 解码器与训练共用仓库根目录的 `utils/` 模块，不导入训练入口。
 导入模块不会连接设备或触发运动。部署使用单独的 Pi0.5 环境。
 
@@ -15,6 +15,7 @@ TacFRS 解码器与训练共用仓库根目录的 `utils/` 模块，不导入训
 | 纯视觉 Pi0.5 | `configs/deploy_pi05.yaml` | `scripts/start_pi05.sh` | 旧版 `obs` / `action` 交换，无通用 ACK |
 | 纯视觉右手 Pi0.5 | `configs/deploy_pi05_right.yaml` | `scripts/start_pi05_right.sh` | 双臂 20D wire，客户端适配右手 7D/10D |
 | Pi0.5 + TacFRS，单右臂或双臂 | 仓库根目录 `configs/tacfrs.yaml` 的 `deploy` 段 | `scripts/start_pi05_frs.sh` | `frs_steering_v1` |
+| Pi0.5 + 四任务共享 FRS | 仓库根目录 `configs/tacfrs_shared.yaml` 的 `deploy` 段 | 同一 FRS 入口，显式指定配置 | `frs_steering_v1` |
 
 纯视觉配置是独立的 YAML，使用 `observation.data_type: vision`。TacFRS
 使用统一 YAML 的 `deploy` 段，训练只读取 `train` 段；部署相对资产路径以该 YAML
@@ -76,6 +77,59 @@ bash deploy/pi05/scripts/start_pi05_frs.sh --max-iterations 2
 
 `--check` 不连接机器人，也不会打印 token 内容；它只显示模式、配置路径、解释器、
 入口模块和 token 来源。一次只启动一种客户端模式。
+
+## 抓取后手动倾转（纯视觉双手）
+
+默认部署配置不启用手动倾转。需要时，复制 `configs/deploy_pi05.yaml` 为单独的
+YAML，将 `configs/test_manual_tilt.yaml` 的完整 `manual_tilt` 段复制进去，并显式
+设置 `manual_tilt.enabled: true`。配置必须保持 `task: 0`、双臂 20D 和 vision 状态。
+根据现场调整转轴、角度、平移、速度和标定矩阵；服务端与客户端使用同一份 YAML：
+
+```bash
+# Terminal A: robot server
+cd /path/to/vb3_robot_server
+bash scripts/bimanual_pi05.sh --mode vision --config /path/to/pi05_manual_tilt.yaml
+
+# Terminal B: policy client
+cd /path/to/FRS_Tact
+PI05_DEPLOY_CONFIG=/path/to/pi05_manual_tilt.yaml bash deploy/pi05/scripts/start_pi05.sh --check
+PI05_DEPLOY_CONFIG=/path/to/pi05_manual_tilt.yaml bash deploy/pi05/scripts/start_pi05.sh
+```
+
+确认两端配置的 SHA256 一致。抓持后在客户端输入 `t` 并按 Enter，客户端在下一次
+观测时接管，已开始执行或推理的动作块可能先完成。接管后左末端沿配置轨迹倾转和平移，
+到位停留后继续保持，不回正、不恢复模型，重复输入 `t` 不会增加角度。输入 `q` 并按
+Enter 或 Ctrl+C 停止客户端；按键在观测或推理边界处理，不替代硬件急停。
+
+`axis_in_tool` 是接管瞬间物理左末端坐标系中的转轴，负角度反向；
+`translation_in_base_m` 是机器人基座坐标系中的米制平移，若改用工具坐标系平移，
+使用 `translation_in_tool_m`，两者不能同时非零。`quest_to_ee_matrix` 必须与服务端
+实际左手标定一致（`T_quest = T_ee @ C`）。基座平移还要求服务端在观测中提供
+`observation.left_episode_start_pose`；缺失时客户端拒绝接管。运动及停留时间按
+执行步数计算，通信和动作块间隔可能使墙钟时间更长；位置误差超限或到位超时会停止。
+
+## 独立倾转测试（不加载模型）
+
+`scripts/start_manual_tilt_test.sh` 使用 `configs/test_manual_tilt.yaml` 和
+`--manual-tilt-only`，不加载 checkpoint 或初始化 JAX。该测试配置当前为左末端 Y 轴
+60° / 5 秒，同时沿基座 −Y 平移 0.10 m，停留 2 秒，30 Hz 下每个动作块执行 5 步；
+夹爪滞回关闭，保持当前反馈宽度。运行前必须核对并按现场修改参数与标定。
+
+```bash
+# Terminal A: robot server
+cd /path/to/vb3_robot_server
+bash scripts/bimanual_pi05.sh --mode vision \
+  --config /path/to/FRS_Tact/deploy/pi05/configs/test_manual_tilt.yaml
+
+# Terminal B: standalone test client
+cd /path/to/FRS_Tact
+bash deploy/pi05/scripts/start_manual_tilt_test.sh --check
+bash deploy/pi05/scripts/start_manual_tilt_test.sh
+```
+
+确认两端配置一致后，按 Enter 发送 START，此时保持姿态；输入 `t` 并按 Enter 才开始
+轨迹，`q` 或 Ctrl+C 停止。重新启动会以当时姿态为起点，角度可能累积。先空夹爪确认
+轴向和正负方向；本迁移尚未经真机验证。
 
 ## 环境变量覆盖
 
@@ -168,6 +222,22 @@ bash deploy/pi05/scripts/start_pi05_right.sh --max-iterations 1
 两端会打印同一 YAML 的 SHA256；发送 START 前必须确认完全一致。不要给该模式启用
 现有 `single_arm_mode=True` 的机器人底层路径：那条旧路径表示物理左臂。右手模型的
 单臂语义只存在于客户端，服务端硬件和安全校验仍是双臂模式。
+
+## 四任务共享 FRS
+
+在仓库根目录使用以下命令检查 [shared-v1 配置](../../configs/tacfrs_shared.yaml)。该入口与单任务共用启动脚本，默认仍读取单任务配置。
+
+```bash
+PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start_pi05_frs.sh --check
+```
+
+示例以 `insert` 为源任务，读取 `checkpoints/model/4_ckpt`。切换任务时同时修改
+`deploy.num_arms`、源策略 `checkpoint`、`norm_stats` 及提示词。客户端按源策略目录名和
+`norm_stats.asset_id` 在共享权重的 `sources` 中匹配唯一任务。启动日志会显示匹配的任务名和活动手腕。
+
+`insert`、`press` 使用右臂，`bread`、`pick` 使用双臂。共享解码器把 10、20 或 32 维的原始反演结果映射到
+20 维和四个触觉槽位，屏蔽未启用的腕部，保留 VLA 的夹爪、闲置手臂与填充通道。每臂生效 9 维。
+共享 v1 不支持单任务的低 Gate 旁路或源权重指纹校验。训练和权重格式见[四任务训练说明](../../train/pi05_frs/SHARED_FOUR_TASKS.md)。
 
 ## TacFRS 单右臂与双臂
 

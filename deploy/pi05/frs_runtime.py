@@ -30,7 +30,9 @@ from .frs_inference.encoder_checkpoint import load_tactile_encoder
 from .frs_inference.encoder_config import tactile_clip_config_from_dict
 from .frs_inference.preprocess import parse_image_to_unit
 from .frs_inference.resnet import encode_resnet18
+from .frs_inference.shared import infer_shared_actions
 from .frs_inference.tactile import resolve_tactile_window, tactile_change_from_tokens
+from .frs_spec import SharedFRSSpec
 
 if TYPE_CHECKING:
     from .policy import Pi05RemotePolicy
@@ -451,6 +453,8 @@ class FRSRuntime:
     ) -> None:
         self.policy = policy
         self.spec = spec
+        self.shared_source_name: str | None = None
+        self.active_wrists: tuple[str, ...] = ()
         self.gripper_hysteresis = gripper_hysteresis
         if isinstance(task, bool) or not isinstance(task, int) or task not in (0, 1):
             raise ValueError("task must be 0 or 1")
@@ -520,7 +524,6 @@ class FRSRuntime:
         decoder = self.model.config
         pc = self.policy.config
         _require_equal(decoder.action_horizon, pc.action_horizon, "action_horizon")
-        _require_equal(decoder.num_tactile_tokens, len(self.config.tactile_keys), "tactile tokens")
         _require_equal(decoder.resnet_embedding_dim, self.embedding_dim, "embedding_dim")
         if decoder.state_conditioning:
             _require_equal(decoder.state_dim, pc.state_dim, "state_dim")
@@ -532,6 +535,11 @@ class FRSRuntime:
         extra = self.metadata.get("extra_metadata")
         if not isinstance(extra, Mapping):
             raise ValueError("FRS checkpoint is missing extra_metadata")
+        if isinstance(self.spec, SharedFRSSpec):
+            self._validate_shared_source(extra)
+            self._gate_contract = None
+            return
+        _require_equal(decoder.num_tactile_tokens, len(self.config.tactile_keys), "tactile tokens")
         _require_equal(extra.get("action_dim"), pc.action_dim, "cached VLA action_dim")
         self._gate_contract = (
             _checkpoint_gate_contract(extra) if self.spec.num_arms == 1 else None
@@ -575,6 +583,49 @@ class FRSRuntime:
                 _require_equal(
                     source.get("checkpoint_fingerprint"), deployed_fingerprint, f"{prefix} checkpoint"
                 )
+
+    def _validate_shared_source(self, extra: Mapping[str, Any]) -> None:
+        """Bind the shared decoder to exactly one frozen source in its manifest."""
+        if self.config.hard_low_gate_bypass or self.config.verify_source_checkpoint_fingerprint:
+            raise ValueError("shared-v1 does not support gate bypass or source fingerprints")
+        training = extra.get("training_configuration")
+        if not isinstance(training, Mapping):
+            raise ValueError("shared FRS checkpoint is missing training_configuration")
+        for key, expected in (
+            ("history_stride", self.config.history_stride),
+            ("tactile_window", self.model.config.tactile_window),
+            ("aux_decode_steps", self.config.decode_steps),
+            ("decode_solver", self.config.decode_solver),
+        ):
+            _require_equal(training.get(key), expected, f"shared training {key}")
+
+        # Training and deployment roots differ. Keep the configured name even
+        # when a local symlink points to a renamed copy of the same source.
+        checkpoint = Path(self.policy.config.checkpoint)
+        if checkpoint.name == "params":
+            checkpoint = checkpoint.parent
+        sources = extra.get("sources")
+        if not isinstance(sources, list):
+            raise ValueError("shared FRS checkpoint is missing sources")
+        matches = [
+            source for source in sources
+            if isinstance(source, Mapping)
+            and source.get("norm_stats_asset_id") == self.policy.config.asset_id
+            and Path(str(source.get("checkpoint", ""))).name == checkpoint.name
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                "shared FRS source must uniquely match the Pi0.5 checkpoint and norm asset; "
+                f"got {checkpoint.name!r}, {self.policy.config.asset_id!r}"
+            )
+        source = matches[0]
+        wrists = tuple(source.get("active_wrists", ()))
+        if not wrists or len(set(wrists)) != len(wrists) or set(wrists) - {"left", "right"}:
+            raise ValueError(f"invalid shared FRS active_wrists: {wrists!r}")
+        if self.spec.num_arms == 1:
+            _require_equal(wrists, ("right",), "native 10D active_wrists")
+        self.active_wrists = wrists
+        self.shared_source_name = str(source["name"])
 
     def resolved_tactile_window(self) -> int:
         return resolve_tactile_window(
@@ -641,6 +692,17 @@ class FRSRuntime:
         frozen_endpoint: Any,
         state: jax.Array | None,
     ) -> tuple[jax.Array, jax.Array | None, jax.Array | None]:
+        if isinstance(self.spec, SharedFRSSpec):
+            # Map the full native latent before TR channel selection. Grippers
+            # are restored by _validated_decoded, as in the 9D TR paths.
+            decoded = infer_shared_actions(
+                self.model, x_base, tactile,
+                active_wrists=self.active_wrists,
+                predicted_action=frozen_endpoint,
+                num_steps=self.config.decode_steps,
+                solver=self.config.decode_solver,
+            )
+            return decoded, None, None
         indices = jnp.asarray(self.spec.indices, dtype=jnp.int32)
         endpoint = jnp.asarray(frozen_endpoint, dtype=jnp.float32)
         compact_endpoint = jnp.take(endpoint, indices, axis=-1)
