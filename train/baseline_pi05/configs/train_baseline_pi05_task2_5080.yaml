@@ -1,0 +1,67 @@
+# RTX 5080: frozen Pi0.5 task2 12k + six-layer direct tactile decoder.
+# Convert bread_01 from LeRobot v2.1 to v3.0 before training; keep all six image columns.
+dataset:
+  repo_id: KaiyueChen/bread_01
+  root: ../../../data/lerobot_v30/KaiyueChen/bread_01
+  revision: null
+  action_key: action
+  rename_map: {}
+  camera_map:
+    left_wrist_0_rgb: observation.images.camera0
+    right_wrist_0_rgb: observation.images.camera1
+  frame_stride: 5
+  train_fraction: 0.8
+  validation_fraction: 0.1
+  test_fraction: 0.1
+  split_seed: 42
+source:
+  checkpoint: ../../../checkpoints/model/pi05_task2_0902_12k
+  norm_stats_dir: ../../../checkpoints/model/pi05_task2_0902_12k/assets
+  norm_stats_asset_id: bread_01020304
+  seed: 0
+  sample_steps: 10
+  action_horizon: 50
+  model_action_dim: 20
+  paligemma_variant: gemma_2b_lora
+  action_expert_variant: gemma_300m_lora
+  use_quantile_norm: true
+  allow_download: false
+tactile:
+  encoder_checkpoint: ../../../checkpoints/encoder/encoder_ckpt_0824
+  embedding_dim: 512
+  freeze_encoder: true
+cache:
+  tactile_batch_size: 16
+  action_root: ../../../outputs/baseline_pi05/task2_bread01_6layer/action_cache
+  tactile_root: ../../../outputs/baseline_pi05/task2_bread01_6layer/tactile_embedding_cache
+  action_batch_size: 4
+  action_prefetch: true
+decoder:
+  output: ../../../outputs/baseline_pi05/task2_bread01_6layer/decoder
+  action_horizon: 50
+  action_dim: 20
+  tactile_dim: 512
+  d_model: 256
+  nhead: 4
+  num_layers: 6
+  dim_feedforward: 1024
+  dropout: 0.0
+  tactile_keys:
+  - observation.images.tactile_left_0
+  - observation.images.tactile_right_0
+  - observation.images.tactile_left_1
+  - observation.images.tactile_right_1
+  batch_size: 64
+  epochs: 50
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  seed: 0
+  workers: 0
+  pin_memory: false
+  device: cuda
+  resume: false
+evaluation:
+  split: test
+  batch_size: 64
+  shuffle_tactile: true
+  output: null
