@@ -19,7 +19,7 @@ VB3_TOKEN_FILE=/path/to/token_list.txt \
   bash deploy/baseline_state/scripts/start_baseline_state_single_arm.sh --max-iterations 1
 ```
 
-机器人服务端须支持 `vision` 观察与 `frs_steering_v1` 逐动作协议，接收 `make_server_config` 生成的空 `frs_tactile_keys`。沿用现有 `pi05_vitac_224` wire profile 名称，但客户端没有触觉输入要求；服务器观察至少包含 state 和配置的 224×224 RGB 相机字段。外部机器人服务端不包含在本目录中，需使用匹配该配置的服务入口。
+机器人服务端须支持 `vision` 观察与 `frs_steering_v1` 逐动作协议，接收 `make_server_config` 生成的空 `frs_tactile_keys`。默认 `vision` 观察使用 `pi05_vision_224`，可选 `vitac` 对应 `pi05_vitac_224`，两者均不要求触觉字段。服务器观察至少包含 state 和配置的 224×224 RGB 相机字段。外部机器人服务端不包含在本目录中，需使用匹配该配置的服务入口。
 
 ## 执行时序
 
