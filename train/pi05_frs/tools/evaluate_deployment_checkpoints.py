@@ -17,7 +17,7 @@ from train.pi05_frs.utils.deployment_metrics import (
 )
 
 
-DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "train_pi05_frs_right.yaml"
+DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "ablation_right.yaml"
 EXPECTED_PROFILE = "single-right-arm-7x10"
 EXPECTED_ACTION_DIM = 10
 GRIPPER_INDEX = 9

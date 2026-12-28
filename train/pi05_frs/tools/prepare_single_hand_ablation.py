@@ -157,7 +157,7 @@ def prepare(args: argparse.Namespace) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-config", type=Path, default=REPO_ROOT / "train/pi05_frs/configs/train_pi05_frs_right.yaml")
+    parser.add_argument("--base-config", type=Path, default=REPO_ROOT / "train/pi05_frs/configs/ablation_right.yaml")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--vla-checkpoint", type=Path, required=True)
     parser.add_argument("--norm-asset", required=True)

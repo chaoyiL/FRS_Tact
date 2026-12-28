@@ -1,4 +1,8 @@
-# Pi0.5 FRS v3：右手单臂 learned residual Gate。
+# 仅用于复跑右臂历史消融，训练入口需传 --ablation。
+# 固定合同：7D observation.state、10D action、右腕视觉、右手机械臂的左右两路触觉。
+# 纯视觉 checkpoint 由以下命令下载到 /workspace/FRS_Tact/checkpoints/model/pi05_task3_0830_1w：
+# FRS_CHECKPOINT_ROOT=/workspace/FRS_Tact/checkpoints \
+#   bash scripts/download_ckpt.sh KaiyueChen/pi05_task3_0830_1w
 checkpoint: /workspace/FRS_Tact/checkpoints/model/pi05_task3_0830_1w
 allow_download: false
 
@@ -7,7 +11,6 @@ datasets:
     root: /workspace/lerobot_v30/KaiyueChen/insert_01
     action_key: action
 
-# v3 复用相同 VLA action cache，不需要重新生成 Pi0.5 actions。
 action_cache:
   root: /workspace/frs_insert_01_pi05_right/action_cache_slerpflow_k50_state_v3
   model_sample_steps: 10
@@ -24,9 +27,9 @@ action_cache:
   max_episodes: null
   max_samples: null
 
-# v3 同样复用正确的右手双面触觉 embedding cache。
 tactile_embedding_cache:
   enabled: true
+  # 新路径避免复用曾以 tactile_right_0 + tactile_right_1 生成的错误缓存。
   root: /workspace/tactile_embeddings_pi05_right_insert_01_two_face
   dtype: float16
   precompute_batch_size: 128
@@ -43,6 +46,7 @@ model:
   tactile_encoder_path: /workspace/FRS_Tact/checkpoints/encoder_ckpt_0824
   freeze_tactile_encoder: true
   tactile_keys:
+    # 后缀 1 表示右机械臂，left/right 表示同一夹爪的两侧触觉。
     - observation.images.tactile_left_1
     - observation.images.tactile_right_1
   tactile_embedding_dim: 512
@@ -52,46 +56,39 @@ model:
   state_dropout_rate: 0.1
   camera_map:
     right_wrist_0_rgb: observation.images.camera1
+  # 必须与右手 Pi0.5 checkpoint 的模型 action_dim 一致。
   action_dim: 10
   action_horizon: 50
   paligemma_variant: gemma_2b_lora
   action_expert_variant: gemma_300m_lora
 
 norm_stats:
+  # 必须使用训练右手 Pi0.5 checkpoint 时的同一套 7D state / 10D action 统计量。
   dir: /workspace/FRS_Tact/checkpoints/model/pi05_task3_0830_1w/assets
   asset_id: insert_0102_train90
   use_quantile_norm: true
 
 frs_training:
-  # 独立目录保证不会把 composite_gated v2 当成 v3 resume。
-  output: /workspace/frs_insert_01_pi05_right/run_learned_residual_v3_01
+  # 新输出目录避免 resume/评估误读旧语义 checkpoint。
+  # 部署一致版本：0:9 由 FRS 修复，dim 9 夹爪始终保留 VLA。
+  output: /workspace/frs_insert_01_pi05_right/run_composite_gated_right_two_face_arm9_guarded_02
   tactile_window_divisor: 5
   history_stride: 3
-  loss_mode: learned_residual_gated
-
-  # Oracle 只监督明确安全/明确需修复样本，中间带不监督 Gate 分类。
-  oracle_safe_mse_threshold: 0.01
-  oracle_repair_mse_threshold: 0.03
-  gate_classification_weight: 1.0
-  residual_loss_weight: 1.0
-  execute_loss_weight: 4.0
-  preserve_loss_weight: 4.0
-  residual_bound: 0.25
-
-  # 公共评估与 checkpoint 约束；high-rank 仅作诊断。
+  # 单手 composite objective：Gate 先混合 GT/VLA endpoint，再计算一条 FM 路径。
+  loss_mode: composite_gated
   gate_tau: 0.4
   gate_temperature: 0.1
-  aux_decode_weight: 0.0
+  aux_decode_weight: 4.0
   aux_decode_steps: 10
   aux_decode_solver: fireflow
-  low_gate_safety_weight: 0.0
+  low_gate_safety_weight: 0.5
   low_gate_safety_margin: 0.03
   low_gate_regression_margin: 0.005
   rank_low_gate_threshold: 0.3
   rank_high_gate_threshold: 0.7
-  rank_weight: 0.0
+  rank_weight: 4.0
   rank_margin: 0.0
-  repair_weight: 0.0
+  repair_weight: 2.0
   repair_margin: 0.0
   best_max_low_gate_unsafe_frac: 0.05
   best_min_high_gate_gain: 0.0
@@ -99,7 +96,6 @@ frs_training:
   best_min_high_gate_repair_satisfied_frac: 0.8
   best_max_high_gate_harm_p95: 0.03
   best_max_low_gate_regression_frac: 0.05
-
   model_dim: 256
   depth: 6
   num_heads: 4
@@ -112,6 +108,8 @@ frs_training:
   min_lr_ratio: 0.1
   lr_schedule: cosine
   batch_size: 128
+  # First guarded rerun: enough to compare epochs 5/10/15/20/25/30 without
+  # spending another full 100-epoch run on a checkpoint that misses hard gates.
   epochs: 30
   validation_steps: 10
   eval_every: 5

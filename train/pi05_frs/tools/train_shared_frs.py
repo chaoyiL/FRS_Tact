@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import math
 import os
 import subprocess
@@ -16,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from train.pi05_frs.tools.train_frs import preflight_environment
+from utils.tacfrs import TRSpec
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
 ROOT = TRAIN_ROOT.parent.parent
@@ -138,12 +138,23 @@ def native_config(config: dict, source: dict, *, check_paths: bool) -> tuple[dic
     from train.pi05_frs.tools.train_frs import source_cache_dir, validate_config
 
     single = source["native_action_dim"] == 10
-    template = (
-        TRAIN_ROOT
-        / "configs"
-        / ("train_pi05_frs_right.yaml" if single else "train_pi05_frs_bimanual_gated.yaml")
-    )
-    native = copy.deepcopy(yaml.safe_load(template.read_text()))
+    # 共享训练使用各自原生的冻结 VLA 缓存，不复用单任务 TR 的训练超参数。
+    layout = TRSpec("TR-04", 1 if single else 2, 10)
+    native = {
+        "model": layout.model_config({
+            "tactile_keys": list(layout.tactile_keys),
+            "tactile_num_tokens": len(layout.tactile_keys), "tactile_embedding_dim": 512,
+            "tactile_image_size": 224, "freeze_tactile_encoder": True, "use_tactile_encoder": True,
+            "paligemma_variant": "gemma_2b_lora", "action_expert_variant": "gemma_300m_lora",
+        }),
+        "action_cache": {"inference_seed": 0, "val_fraction": 0.1, "drop_tail_action_chunks": 1},
+        "tactile_embedding_cache": {
+            "enabled": True, "dtype": "float16", "precompute_num_workers": 4,
+            "precompute_prefetch_factor": 2, "precompute_video_backend": "torchcodec",
+            "precompute_flush_every": 20,
+        },
+        "frs_training": {},
+    }
     checkpoint = resolve_checkpoint(source)
     asset = source.get("norm_stats_asset_id")
     if not asset:
@@ -166,14 +177,6 @@ def native_config(config: dict, source: dict, *, check_paths: bool) -> tuple[dic
         action_horizon=config["action_horizon"],
         tactile_encoder_path=config["tactile_encoder"],
         state_conditioning=False,
-    )
-    native["model"]["camera_map"] = (
-        {"right_wrist_0_rgb": "observation.images.camera1"}
-        if single
-        else {
-            "left_wrist_0_rgb": "observation.images.camera0",
-            "right_wrist_0_rgb": "observation.images.camera1",
-        }
     )
     native["action_cache"].update(config["cache"])
     native["action_cache"].pop("tactile_batch_size", None)

@@ -1,10 +1,8 @@
 # Pi0.5 部署：纯视觉与 FRS
 
-`/home/typhon/FRS_Tact/deploy/pi05` 是一个自包含的 Pi0.5 部署目录：它同时
-提供纯视觉和 Pi0.5 + FRS 两种客户端，但它们使用不同的配置和一键启动脚本。
-其中只保留部署客户端、Pi0.5 JAX 推理代码和 FRS/触觉最小推理运行时；不包含
-FRS 训练、encoder 训练或数据集准备代码。不要使用
-`/home/typhon/FRS_Tact` 根目录为 SmolVLA 准备的 Python 环境。
+本目录提供纯视觉 Pi0.5 和使用触觉的单任务 TacFRS 客户端。
+TacFRS 解码器与训练共用仓库根目录的 `utils/` 模块，不导入训练入口。
+导入模块不会连接设备或触发运动。部署使用单独的 Pi0.5 环境。
 
 本目录不复制 checkpoint、token、tokenizer 缓存或机器人端文件。
 `vb3_robot_server` 需要包含与本客户端匹配的 Pi0.5/FRS profile 校验与 wire 安全适配；
@@ -16,24 +14,22 @@ FRS 训练、encoder 训练或数据集准备代码。不要使用
 | --- | --- | --- | --- |
 | 纯视觉 Pi0.5 | `configs/deploy_pi05.yaml` | `scripts/start_pi05.sh` | 旧版 `obs` / `action` 交换，无通用 ACK |
 | 纯视觉右手 Pi0.5 | `configs/deploy_pi05_right.yaml` | `scripts/start_pi05_right.sh` | 双臂 20D wire，客户端适配右手 7D/10D |
-| Pi0.5 + FRS | `configs/deploy_pi05_frs.yaml` | `scripts/start_pi05_frs.sh` | `frs_steering_v1` |
-| Pi0.5 + FRS 右手 | `configs/deploy_pi05_frs_right.yaml` | `scripts/start_pi05_right_frs.sh` | 双臂 20D wire，客户端适配右手 7D/10D |
+| Pi0.5 + TacFRS，单右臂或双臂 | 仓库根目录 `configs/tacfrs.yaml` 的 `deploy` 段 | `scripts/start_pi05_frs.sh` | `frs_steering_v1` |
 
-四个 YAML 都是完整、独立的配置。纯视觉配置使用
-`observation.data_type: vision`，不含 `frs` 段；FRS 配置使用
-`observation.data_type: vitac`，并保留 FRS steering 和触觉 encoder 参数。
-双臂与单右手 profile 分别使用与各自状态/动作维度、相机映射和归一化统计匹配的
-Pi0.5/FRS checkpoint，不得交叉混用。
+纯视觉配置是独立的 YAML，使用 `observation.data_type: vision`。TacFRS
+使用统一 YAML 的 `deploy` 段，训练只读取 `train` 段；部署相对资产路径以该 YAML
+所在目录为基准。双臂与单右手 profile 必须使用各自匹配的 Pi0.5 checkpoint、
+归一化统计、相机映射、触觉输入和 TacFRS checkpoint。
 
 ## 首次安装
 
 推荐从仓库根目录执行统一安装脚本。下面的 `--pi05_deploy` 选择器只同步本目录的
 Pi0.5 环境，不会同步根 SmolVLA/FRS 环境，两者也不会混装。在本机路径下，默认目录分别是
-`/home/typhon/FRS_Tact/.venv` 和 `/home/typhon/FRS_Tact/deploy/pi05/.venv`；
+`<仓库根目录>/.venv` 和 `<仓库根目录>/deploy/pi05/.venv`；
 脚本会拒绝把两者设置成同一路径：
 
 ```bash
-cd /home/typhon/FRS_Tact
+cd /path/to/FRS_Tact
 bash scripts/setup_env.sh --pi05_deploy
 ```
 
@@ -41,12 +37,12 @@ bash scripts/setup_env.sh --pi05_deploy
 部署环境。只部署 Pi0.5 时使用上述选项，可跳过根 SmolVLA/FRS 依赖同步和验证。
 
 如果通过 `PI05_VENV_DIR` 把 Pi0.5 环境放到其他位置，启动前先执行
-`source /workspace/FRS_Tact/env_path`，让启动器读取生成的 Python 路径。
+`source env_path`，让启动器读取生成的 Python 路径。
 
 也可以只在本目录手动同步 Pi0.5 环境：
 
 ```bash
-cd /home/typhon/FRS_Tact/deploy/pi05 && uv sync --frozen
+cd /path/to/FRS_Tact/deploy/pi05 && uv sync --frozen
 ```
 
 这会创建/更新 `deploy/pi05/.venv`，并依据本目录的 `pyproject.toml` 和
@@ -57,12 +53,12 @@ cd /home/typhon/FRS_Tact/deploy/pi05 && uv sync --frozen
 
 1. 在独立终端先启动并确认 `vb3_robot_server` 已就绪、地址和 token 与客户端配置
    一致。对于 FRS，服务器必须已验证支持 `frs_steering_v1`。
-2. 在另一个终端进入 `/home/typhon/FRS_Tact`，设置认证 token。
+2. 在另一个终端进入 `仓库根目录`，设置认证 token。
 3. 先运行客户端 `--check`；确认 mode、config、Python 解释器和 token 来源正确。
 4. 仅在机器人、服务器协议和安全条件全部确认后，启动一个有界客户端运行。
 
 ```bash
-cd /home/typhon/FRS_Tact
+cd /path/to/FRS_Tact
 export VB_ROBOT_TOKEN='...'
 
 # 纯视觉 Pi0.5
@@ -97,9 +93,8 @@ bash deploy/pi05/scripts/start_pi05_frs.sh --max-iterations 2
 `python3`。脚本将私有 `src` 和仓库根目录放在 `PYTHONPATH` 前面，避免导入
 `FRS_Tact` 根目录的 SmolVLA 版本依赖。
 
-公共启动脚本会先切换到 `/home/typhon/FRS_Tact/deploy/pi05` 再运行客户端。因此
-配置中的相对日志目录 `outputs/...` 实际写入
-`/home/typhon/FRS_Tact/deploy/pi05/outputs`，不会写到 `FRS_Tact` 仓库根目录。
+纯视觉启动脚本在 `deploy/pi05` 运行，因此相对日志目录位于该目录下。
+TacFRS 启动脚本从仓库根目录运行，相对日志目录位于仓库根目录下。
 
 ## 外部资产
 
@@ -111,7 +106,7 @@ bash deploy/pi05/scripts/start_pi05_frs.sh --max-iterations 2
 - 模型所需的 tokenizer / openpi 缓存（如配置允许下载）；
 - `vb3_robot_server` 的 token 与已启动服务。
 
-当前示例路径可在两个 `configs/deploy_pi05*.yaml` 中查看并按实际部署环境改写。
+纯视觉示例路径在 `configs/deploy_pi05*.yaml` 中；TacFRS 路径在统一 YAML 的 `deploy` 段中。请按实际部署环境改写。
 本目录不提供 FRS 训练、cache 准备或 encoder 训练入口；这些工作应使用
 `FRS_Tact` 根目录对应的独立工程与工作流。
 
@@ -128,7 +123,7 @@ cd /home/typhon/vb3_robot_server
 bash scripts/bimanual_smolvla.sh --dry-run
 
 # Terminal B：本目录的纯视觉客户端
-cd /home/typhon/FRS_Tact
+cd /path/to/FRS_Tact
 export VB_ROBOT_TOKEN='...'
 bash deploy/pi05/scripts/start_pi05.sh --max-iterations 2
 ```
@@ -162,10 +157,10 @@ Rotation6D 和当前左夹爪宽度保持。
 # Terminal A: robot server
 cd /home/typhon/vb3_robot_server
 bash scripts/bimanual_pi05.sh --mode vision \
-  --config /home/typhon/FRS_Tact/deploy/pi05/configs/deploy_pi05_right.yaml
+  --config /path/to/FRS_Tact/deploy/pi05/configs/deploy_pi05_right.yaml
 
 # Terminal B: policy client
-cd /home/typhon/FRS_Tact
+cd /path/to/FRS_Tact
 bash deploy/pi05/scripts/start_pi05_right.sh --check
 bash deploy/pi05/scripts/start_pi05_right.sh --max-iterations 1
 ```
@@ -174,32 +169,38 @@ bash deploy/pi05/scripts/start_pi05_right.sh --max-iterations 1
 现有 `single_arm_mode=True` 的机器人底层路径：那条旧路径表示物理左臂。右手模型的
 单臂语义只存在于客户端，服务端硬件和安全校验仍是双臂模式。
 
-## FRS 右手 Pi0.5
+## TacFRS 单右臂与双臂
 
-FRS 右手模式使用与纯视觉右手相同的物理/wire 边界：server 仍发布
-20D 双臂 state、接收 20D action，并以 `single_arm_mode=False` 运行机器人。
-客户端将 state 的 `[7:14]` 投影给右手模型，再将模型/FRS 的 10D 右手
-action 扩展为 20D，左臂保持当前姿态和夹爪宽度。
+统一配置的 `deploy.tr_version` 支持 `TR-04`、`TR-06` 和 `TR-07`；
+`num_arms` 为 1 或 2，`output_dim_per_arm` 为 9 或 10。每臂输出 9 维时，
+位置和旋转来自 TacFRS、夹爪来自 VLA；输出 10 维时，夹爪也使用 TacFRS 输出。
+双臂按左、右各 10 维排列，VLA 若输出 32 维则保留其余 padding。部署会核对
+checkpoint 中的版本、臂数、通道顺序、动作宽度和解码器规格；旧格式权重需要
+重新训练。`frs.hard_low_gate_bypass` 默认关闭，仅支持单臂 TR-04 或 TR-07。
 
-该 profile 的两路触觉固定为 `tactile_left_1`、`tactile_right_1`：后缀 `_1`
-表示右机械臂，`left/right` 表示这只手夹爪的左右两块触觉。旧的
-`tactile_right_0`、`tactile_right_1` checkpoint 不能用于这个合同；必须使用按新键
-重建 tactile embedding cache 后重新训练得到的 FRS checkpoint。
+单臂 profile 的两路触觉为 `tactile_left_1`、`tactile_right_1`，双臂在此前按顺序
+增加 `tactile_left_0`、`tactile_right_0`。单臂客户端将服务器 20D state 的 `[7:14]`
+投影给右手模型，再把 10D 右手动作扩展为 20D wire 动作；左臂保持当前姿态和夹爪
+宽度。服务端仍以双臂模式运行机器人，不要启用旧的物理 `single_arm_mode=True` 路径。
 
-两端必须显式使用同一份右手 FRS YAML：
+`deploy.task: 0` 是通用行为，`task: 1` 启用双臂管件任务的夹爪锁存和平移保护，
+并要求配置与服务端使用匹配的控制频率和任务参数。两种任务都按 checkpoint 对应
+的 TR 规格处理动作。服务端须支持 `frs_steering_v1` 且能从统一 YAML 读取
+`deploy` 段，两端必须使用同一文件，并在发送 START 前核对打印的 SHA256。
 
 ```bash
-# Terminal A: robot server
+# Terminal A: robot server（服务端需支持统一 YAML 的 deploy 段）
 cd /home/typhon/vb3_robot_server
 bash scripts/bimanual_pi05.sh --mode frs \
-  --config /home/typhon/FRS_Tact/deploy/pi05/configs/deploy_pi05_frs_right.yaml
+  --config /path/to/FRS_Tact/configs/tacfrs.yaml
 
 # Terminal B: policy client（先检查，再只运行一个 chunk）
-cd /home/typhon/FRS_Tact
-bash deploy/pi05/scripts/start_pi05_right_frs.sh --check
-bash deploy/pi05/scripts/start_pi05_right_frs.sh --max-iterations 1
+cd /path/to/FRS_Tact
+bash deploy/pi05/scripts/start_pi05_frs.sh --check
+bash deploy/pi05/scripts/start_pi05_frs.sh --max-iterations 1
 ```
 
-启动真机前确认两端打印的 YAML SHA256 完全相同。不要将 server 的
-`n_robots`/wire action 维度改为 1/10，也不要启用旧的物理
-`single_arm_mode=True` 路径。
+`PI05_DEPLOY_CONFIG` 或 `PI05_FRS_DEPLOY_CONFIG` 可覆盖默认 YAML，文件必须采用
+同样的 `train` / `deploy` 结构。旧的 `start_pi05_right_frs.sh` 和
+`start_pi05_right_frs_v3.sh` 已停用；请设置统一配置中的臂数并使用统一入口，
+避免旧脚本启动错误的臂配置。

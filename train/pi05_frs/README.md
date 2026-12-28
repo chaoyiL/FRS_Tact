@@ -1,268 +1,59 @@
-# Pi0.5 FRS training
+# π0.5 单任务 TacFRS
 
-This directory is the standalone training project for the three-stage Pi0.5 flow-steering
-pipeline: tactile embedding precomputation, Pi0.5 action-cache preparation, and FRS decoder
-training. On `/workspace`, it uses `/workspace/venvs/pi05_frs_train` for training and
-`/workspace/venvs/lerobot_data_tools` for LeRobot dataset download/conversion. Both are
-separate from the pure-vision Pi0.5 training and deployment environments.
+[统一配置](../../configs/tacfrs.yaml)内有独立的 `train` 和 `deploy`。训练只读取前者，部署只读取后者。默认均为 TR-04、单右臂、每臂输出 9 维。修改训练版本不会切换在用策略。部署前要给 `deploy.frs.checkpoint` 指定对应权重。
 
-The current flow-matching configurations are:
+## 版本和动作通道
 
-| Configuration | Objective | Loss terms |
+| `tr_version` | 方法 | 监督与推理 |
 | --- | --- | --- |
-| `configs/train_pi05_frs_right.yaml` | `composite_gated` (right hand) | 5 |
-| `configs/train_pi05_frs_bimanual_gated.yaml` | `bimanual_gated` (both hands, default) | 5 |
+| TR-04 | `composite_nearest` | 逐腕 Gate 混合示范和冻结 VLA 目标，拟合一个整块速度场。低 Gate 的安全项取到两个端点的较小误差，高 Gate 用 rank 和 repair 约束。 |
+| TR-06 | `learned_residual` | 从冻结 VLA 动作、触觉、首帧基线及状态预测有界残差和一个块级 Gate。部署跳过反演。 |
+| TR-07 | `aligned_composite` | 整块和随机执行行均用三段 Gate、FM 和端点损失。网络和部署解码步骤与 TR-04 相同。 |
 
-Both use `composite_fm + 4 * decode + 0.5 * low_safety + 4 * rank + 2 * repair`.
-The former scalar `gated` configuration has been removed. The separate v3 configurations
-use `learned_residual_gated`; they do not define the flow-matching objective described here.
+两段分别配置 `num_arms` 和 `output_dim_per_arm`。版本、臂数、动作通道顺序和解码器结构写入 checkpoint。训练和部署共用[规格](../../utils/tacfrs.py)与[解码器](../../utils/tr_decoder.py)。没有对应元数据的历史权重无法直接加载。
 
-For the matched single-hand decode/GT-endpoint ablations and complete raw-data exports,
-see [ABLATION.md](ABLATION.md).
+| 臂数 | 状态 / 触觉 | 每臂 9 维 | 每臂 10 维 |
+| --- | --- | --- | --- |
+| 1，右臂 | 7 维 / 右腕两路 | TR 输出 9 维，索引 9 取 VLA | TR 输出 10 维 |
+| 2，左腕在前 | 20 维 / 两腕各两路 | TR 输出 18 维，索引 9、19 取 VLA | TR 输出 20 维 |
 
-## Set up and run
+每腕顺序为位置 3 维、旋转 6 维、夹爪 1 维。9 维网络的输入、输出和动作监督都排除夹爪。双臂 VLA 若带 12 维填充，在相应段显式设置 `model.action_dim: 32`。填充不参与 TR 训练，部署保留 VLA 的值。默认 `camera0` 对应左腕、`camera1` 对应右腕。换臂数时同步使用匹配的 VLA 权重、归一化统计、数据和相机来源。
 
-Run commands from the repository root. The launcher selects the project training interpreter
-(`train/pi05_frs/.venv` by default outside `/workspace`),
-puts `train/pi05_frs/src` before the repository on `PYTHONPATH`, and then changes into this project.
+TR-01（示范 FM 和可选端点）、TR-02（VLA FM）只允许训练入口显式指定 `--ablation`。TR-03、TR-05 不可选。历史单臂消融见 [v2](ABLATION.md) 与 [v4](UNIFORM_LOSS.md)。[四任务共享训练](SHARED_FOUR_TASKS.md)另有原生缓存和活动腕掩码，使用独立入口。
+
+## TR-07 的时间对齐
+
+计划起点为 t，动作长度为 H。每个样本从 0 到 H−1 均匀抽取 k，保持起点的反演结果 Z、VLA 动作 A 和示范块不变。整块分支用起点触觉历史与状态。新增分支读取截止 t+k 的触觉历史和该帧归一化状态，仅用新 Gate 改写目标的第 k 行，速度和解码误差都只计该行。两分支共用流时间与状态丢弃掩码。
+
+默认损失为 `0.5 × (FM + 4 × endpoint) + 0.5 × (FM_k + 4 × endpoint_k)`。`frs_training.sampled_step_weight` 只用于 TR-07，控制抽样行权重，取值在 (0, 1) 内，整块权重为其补数。`aux_decode_weight` 同时控制两个端点项。解码器保留计划内双向注意力，观测不会读取 t+k 之后的帧。
+
+TR-07 只记录 `fm`、`decode`、`row_fm`、`row_decode` 四个损失分量及总和。三段 Gate 仍使用 `rank_low_gate_threshold` 和 `rank_high_gate_threshold`。配置中 Safety、Rank、Repair 的权重和 margin 仅用于 TR-04。从旧版 TR-07 切换时，建议使用新输出目录并关闭续训，避免混用两种训练目标和不同列的 `history.csv`。
+
+## 训练和离线验证
+
+从仓库根目录运行。示例需要本地 LeRobot v3 数据、含 `params/` 的 π0.5 权重、训练使用的 `norm_stats.json` 和冻结的触觉编码器。训练路径以仓库为基准，部署相对路径以 YAML 所在目录为基准。
 
 ```bash
-cd /workspace/FRS_Tact
 bash scripts/setup_env.sh --pi05_frs_train
+export PYTHONPATH="$PWD/train/pi05_frs/src:$PWD" PYTHONSAFEPATH=1
+PY=train/pi05_frs/.venv/bin/python
 
-# Download the dataset used by the default bimanual configuration.
-bash scripts/download_data.sh --dataset two_tubes_03
+# 仅校验训练字段。无需数据和 GPU。
+"$PY" -m train.pi05_frs.tools.train_frs --check-schema
 
-# Edit the /workspace examples first, then run a dependency-light preflight.
-bash train/pi05_frs/scripts/start_frs_pi05_train.sh --check \
-  train/pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
+# 按实际资产修改配置。检查运行环境和输入，然后依次预计算触觉、冻结计划、训练 TR。
+bash train/pi05_frs/scripts/start_frs_pi05_train.sh --check configs/tacfrs.yaml
+FRS_FOREGROUND=1 bash train/pi05_frs/scripts/start_frs_pi05_train.sh configs/tacfrs.yaml
 
-# tmux is used when available.
-bash train/pi05_frs/scripts/start_frs_pi05_train.sh \
-  train/pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
-
-# Force the same ordered pipeline in the current terminal.
-FRS_FOREGROUND=1 bash train/pi05_frs/scripts/start_frs_pi05_train.sh \
-  train/pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
+# 已有同源完整缓存时可单独训练，结束后复算 best 的离线验证指标。
+"$PY" -m train.pi05_frs.tools.train_frs --config configs/tacfrs.yaml
+"$PY" -m train.pi05_frs.tools.train_frs --config configs/tacfrs.yaml --evaluate
 ```
 
-The normal pipeline validates the complete schema and all input paths, performs a Pi0.5
-checkpoint/GPU shape smoke, and runs the three stages in order. A failed stage stops the pipeline.
-`--check` stops before output/cache directory creation, JAX import, GPU initialization, model
-loading, or tmux. Each foreground run creates one timestamped
-`frs_training.output/pipeline_YYYYmmdd_HHMMSS.log`. Set `FRS_TMUX_SESSION` to choose the tmux
-session name; attach with `tmux attach -t <name>`.
+启动脚本会读 `env_path`，可用 `TRAIN_PI05_FRS_PYTHON` 指定训练解释器。不设 `FRS_FOREGROUND=1` 时优先用 tmux。默认示例限定 32 条训练、24 条验证轨迹和 12 轮。该预算限制动作缓存和训练样本，首次触觉预计算仍按数据集逐帧执行。对比不同 TR 时复用同一组缓存，每次改用独立的 `train.frs_training.output`。
 
-### Right-hand single-arm training
+- 有效窗口需要完整的历史和 H 步非终止动作。按 LeRobot 原始帧读取 t+k，缓存起点间距不会放大 k。状态与缓存起点不一致会报错。
+- 各轮验证用相同的抽样位置和实时条件，记录归一化动作上的 `val_mse_gt`、`val_vla_mse_gt`、`val_mse_vla`。主版本按 `val_mse_gt` 最小值选模。此指标不含客户端旁路、限幅或时间加权。
+- 输出包括 `history.csv`、`best` 和 `last`。同一训练中断后设置 `resume: true`，从完整轮次恢复模型与优化器。配置、缓存或版本变化需使用新输出目录。部署使用固定的 checkpoint 目录，复制时解引用软链接。详见[部署说明](../../deploy/pi05/README.md#tacfrs-单右臂与双臂)。
 
-`configs/train_pi05_frs_right.yaml` is the independent right-hand configuration. Its fixed
-contract is 7D `observation.state`, 10D `action`, one right-wrist visual stream, and tactile keys
-`tactile_left_1`, `tactile_right_1` in that order. The `_1` suffix selects the right robot arm,
-while `left` and `right` select the two tactile faces on that hand. It is configured for the smaller
-`KaiyueChen/insert_01` repair set and the LoRA checkpoint
-`KaiyueChen/pi05_task3_0830_1w`; set the tactile-encoder path before starting it.
-
-```bash
-# Download the pure-vision checkpoint to the path used by the YAML.
-FRS_CHECKPOINT_ROOT=/workspace/FRS_Tact/checkpoints \
-  bash scripts/download_ckpt.sh KaiyueChen/pi05_task3_0830_1w
-
-# Dependency-light input/configuration check.
-bash train/pi05_frs/scripts/start_frs_pi05_right_train.sh --check
-
-# Run tactile precompute, Pi0.5 action-cache generation, and FRS training.
-bash train/pi05_frs/scripts/start_frs_pi05_right_train.sh
-```
-
-The right-hand Pi0.5 checkpoint itself must use `action_dim: 10`, and its norm statistics must
-come from the same 7D-state/10D-action fine-tune. A dual-arm Pi0.5 checkpoint or dual-arm FRS
-checkpoint cannot be reused by only changing the profile. The right-hand decoder is explicitly
-configured with two tactile tokens. Rebuild the tactile embedding cache and retrain FRS after any
-tactile-key change; the VLA action cache can be reused because its `camera1` mapping is unchanged.
-Its `composite_gated` objective follows the bimanual endpoint
-design with a scalar Gate: low/mid/high Gate maps to VLA/mixed/GT endpoint, then one FM loss is
-computed. Decode supervision uses the same VLA/mixed/GT weighting; high-Gate rank/repair and
-low-Gate safety constraints remain enabled.
-With `write_plots: true`, every validation event refreshes `training_curves.png`,
-`training_overview.png`, `single_hand_behavior.png`, `gate_diagnostics.png`, and
-`single_hand_action_examples.png` in the run output directory. The right-hand configuration uses
-`eval_every: 5`, so these files first appear after epoch 5 and are then overwritten at epochs
-10, 15, and so on with the latest validation result.
-
-### Task4 press, right-hand v3 training
-
-`configs/train_pi05_frs_right_press_v3.yaml` copies the insert v3 training hyperparameters
-and uses `KaiyueChen/press_01` with `KaiyueChen/pi05_task4_0830_6k`. It keeps the frozen
-right-hand two-face tactile encoder and the `learned_residual_gated` objective, with separate
-press action-cache, tactile-cache, and training-output directories. It starts a new FRS run
-with `resume: false` and `resume_from: null`.
-
-The configured norm asset is `press_0102`, matching the repository's task4 plain-vision
-deployment configuration. Confirm that the downloaded checkpoint contains
-`assets/press_0102/norm_stats.json`; use the checkpoint's original statistics even though
-this FRS run uses only `press_01`. The dataset root must contain the complete LeRobot v3
-dataset, including both right-hand tactile video streams.
-
-```bash
-cd /workspace/FRS_Tact
-
-# Prepare missing inputs; the dataset command also performs supported v2.1 -> v3.0 conversion.
-FRS_CHECKPOINT_ROOT=/workspace/FRS_Tact/checkpoints \
-  bash scripts/download_ckpt.sh KaiyueChen/pi05_task4_0830_6k
-bash scripts/download_data.sh --dataset press_01
-
-bash train/pi05_frs/scripts/start_frs_pi05_right_press_v3_train.sh --check
-bash train/pi05_frs/scripts/start_frs_pi05_right_press_v3_train.sh
-```
-
-The shortcut defaults to tmux session `frs_pi05_press_v3_train` and runs the same ordered
-pipeline: checkpoint smoke, tactile embeddings, Pi0.5 action cache, then FRS training.
-
-### Physical bimanual training
-
-`configs/train_pi05_frs_bimanual_gated.yaml` is the independent configuration for the fixed
-physical bimanual objective. After replacing its `/workspace` example paths with the deployment
-machine's assets, run it with:
-
-```bash
-bash train/pi05_frs/scripts/start_frs_pi05_train.sh \
-  train/pi05_frs/configs/train_pi05_frs_bimanual_gated.yaml
-```
-
-This configuration uses a native 20-dimensional Pi0.5 model; the bimanual contract also supports
-a padded 32-dimensional model. No other action width is valid. It optimizes the
-first 20 physical dimensions independently per wrist: left `0:10` and right `10:20`. For a 32D
-model, the remaining 12D padded tail uses the frozen Pi0.5/VLA endpoint and is excluded from every
-bimanual loss, aggregate metric, checkpoint tie-break, visualization, and deployment safety
-decision.
-Per-wrist Gate values choose loss targets and auxiliary weighting only; Gate is not a decoder
-input.
-
-The tactile streams have a fixed semantic basename order: `tactile_left_0`,
-`tactile_right_0`, `tactile_left_1`, `tactile_right_1`. Training, resume, standalone evaluation,
-and deployment validate this order, and bimanual checkpoints record it in objective metadata.
-
-For a bimanual run, the stable diagnostic artifact names are `training_overview.png`,
-`bimanual_behavior.png`, `gate_diagnostics.png`, and `bimanual_action_examples.png`. Training and
-standalone evaluation independently attempt the complete set when plotting is enabled. Evaluation
-of `<run>/best` or `<run>/last` prefers `<run>/history.csv`; when no run history is available it
-writes `evaluation_snapshot_history.csv` so overview and behavior plots are still generated from
-the evaluation result.
-
-## Configuration paths
-
-The launcher and all three stage tools default to `configs/train_pi05_frs_bimanual_gated.yaml`.
-For right-hand training, use `scripts/start_frs_pi05_right_train.sh` or explicitly pass
-`configs/train_pi05_frs_right.yaml`. Absolute paths are recommended; relative local
-paths are resolved from the repository root. URL values such as `gs://...` remain strings and are
-never converted through `Path`.
-
-- `checkpoint`: Pi0.5 checkpoint URL or a local directory containing `params/`.
-- `datasets[].root`: a complete LeRobot v3 dataset containing info/tasks/stats/episodes metadata,
-  every referenced data parquet, and all referenced video assets; `repo_id`, `action_key`, and
-  `rename_map` describe its identity and source columns.
-- `action_cache.root`: parent of one sanitized `repo_id` subdirectory per dataset.
-- `tactile_embedding_cache.root`: parent of per-dataset, per-frame frozen ResNet embeddings.
-- `model.tactile_encoder_path`: checkpoint produced by the repository's `train/encoder` project.
-- `model.camera_map`: Pi0.5 image slots mapped to post-rename dataset observation keys.
-- `norm_stats.dir` and `norm_stats.asset_id`: the exact statistics used by cache generation and
-  deployment.
-- `frs_training.output`: history, plots, `last`, `best`, and pipeline logs.
-- `frs_training.resume` / `resume_from`: resume transactionally from `<output>/last`, or from an
-  explicit checkpoint asset root that does not overlap any writable output/cache root.
-
-Boolean YAML fields are strict: use unquoted `true` and `false`, not strings or `0`/`1`.
-
-## Cache provenance and resume
-
-Embedding and action caches record dataset, revision, checkpoint/config, selection, and shape
-provenance. A complete matching cache is skipped; an incomplete matching cache resumes. A mismatch
-is rejected instead of overwriting existing data. Use a new cache root for changed inputs, or use
-the precompute tool's explicit `--overwrite` only when replacement is intentional.
-
-To resume decoder training from the same transactional output, set `frs_training.resume: true` so
-the loader pins the immutable generation currently referenced by `<output>/last` before any write.
-For a checkpoint from another run, copy or pin it outside every writable output/cache root and set
-`frs_training.resume_from` to that directory. Completed cache stages remain skip/resume safe and
-the decoder restores compatible parameters and optimizer state.
-The bimanual objective additionally requires the exact 20D-or-32D objective metadata, including
-its per-wrist slices, fixed tactile-key basename order, Gate semantics, and padded-tail policy.
-Scalar/legacy checkpoints do not contain that contract and cannot resume as bimanual; start a new
-bimanual output directory instead.
-Each save first writes and verifies an immutable generation under
-`<output>/.checkpoint-generations/`, then atomically switches the `last` or `best` symlink. Tools
-may consume those aliases directly. When copying a checkpoint outside its output directory,
-dereference the symlink so the canonical metadata, parameters, and optimizer files travel together.
-Because the protected deployment loader opens metadata and parameters separately, never point
-deployment at the mutable `last` or `best` alias while training can update it. Resolve the alias to
-its immutable `.checkpoint-generations/<generation>` directory (or use a dereferenced copy) and put
-that pinned path in the deployment configuration.
-
-## Manual stages and evaluation
-
-The launcher is preferred, but each stage can be invoked with the same environment:
-
-```bash
-cd /home/typhon/FRS_Tact/train/pi05_frs
-export PYTHONPATH="$PWD/src:$(dirname "$(dirname "$PWD")")${PYTHONPATH:+:$PYTHONPATH}"
-export PYTHONSAFEPATH=1
-
-.venv/bin/python -m train.pi05_frs.tools.precompute_tactile_embeddings \
-  --config configs/train_pi05_frs_bimanual_gated.yaml
-.venv/bin/python -m train.pi05_frs.tools.prepare_frs_pi05_cache \
-  --config configs/train_pi05_frs_bimanual_gated.yaml
-.venv/bin/python -m train.pi05_frs.tools.train_frs \
-  --config configs/train_pi05_frs_bimanual_gated.yaml
-```
-
-Evaluate one configured dataset/cache against a saved decoder checkpoint:
-
-Evaluation resolves images from the dataset repository ID recorded in the action-cache manifest
-(or the explicit `--dataset-repo-id` override) through the inherited dataset loader. The current
-loader does not accept a local dataset-root override.
-
-```bash
-PINNED_DECODER_CHECKPOINT="$(
-  readlink -f /workspace/frs_two_tubes_03/run_bimanual_gated_two_tubes_03_0824_02/best
-)"
-.venv/bin/python -m train.pi05_frs.evaluate \
-  --cache-dir /workspace/frs_two_tubes_03/action_cache_two_tubes_03_slerpflow_k50_state_v3/KaiyueChen/two_tubes_03 \
-  --dataset-repo-id KaiyueChen/two_tubes_03 \
-  --tactile-encoder-dir /workspace/FRS_Tact/checkpoints/encoder_ckpt_0824 \
-  --checkpoint-dir "${PINNED_DECODER_CHECKPOINT}" \
-  --output-dir /workspace/frs_two_tubes_03/run_bimanual_gated_two_tubes_03_0824_02/evaluation
-```
-
-## Deployment handoff and project boundary
-
-After evaluation, point `deploy/pi05/configs/deploy_pi05_frs.yaml` at the selected FRS decoder,
-the same tactile encoder, Pi0.5 checkpoint, norm stats, dimensions, camera map, and decoder solver.
-Then follow `deploy/pi05/README.md`; training does not start or modify a robot client.
-For bimanual deployment, hand off a pinned bimanual checkpoint generation together with the
-matching 20D or 32D configuration and assets; the deployment runtime validates the checkpoint's
-fixed 20D physical-action and tactile-order metadata before loading it.
-
-触觉编码器由 [train/encoder](../encoder/README.md) 训练。本项目使用其输出的权重。
-触觉变化量和门控计算位于 `utils/tactile_gate.py`，可单独用 NumPy 调用。
-
-## Verification status
-
-### Automated mock/CPU verification
-
-The migration verification covers shell syntax, the isolated offline lock and frozen environment,
-source hashes and project boundaries, dependency-light preflight behavior, and the complete Python
-test suite. The tests use CPU-sized decoder models and synthetic/mock data to exercise forward,
-loss, one optimizer step, checkpoint save/restore, deployment-runtime loading, real spawned tactile
-workers, exact three-stage ordering, failure-stop behavior, and cache resume/provenance contracts.
-These checks validate integration contracts; they are not evidence of a production dataset run or
-a completed GPU training job.
-
-### Real GPU/data/checkpoint verification
-
-The real three-stage GPU pipeline has not been run as part of this migration handoff. The checked-in
-configuration intentionally retains `/workspace` example paths, and those paths must be replaced
-with the deployment machine's real Pi0.5 checkpoint, LeRobot v3 datasets, tactile encoder, norm
-statistics, cache roots, and output directory. On that machine, first run the launcher with
-`--check`, confirm a GPU is visible and every asset passes preflight, then run a bounded cache/training
-smoke before starting the full job. Preserve the resulting pipeline log and checkpoint/evaluation
-metadata as the evidence for that real run.
+评估时间错配时，用同一批未参与训练的轨迹，固定初始化、批次、训练轮数与后处理。分开比较起点只解码一次、只更新状态、同时更新触觉和状态三种回放，并保留原始 VLA。按执行位置分段计算 MSE，先按轨迹求均值，再按轨迹做配对重采样。进一步对比仅加随机行、刷新条件、再刷新监督 Gate，可区分各项贡献。

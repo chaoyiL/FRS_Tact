@@ -13,6 +13,8 @@ from typing import Any
 import jax
 import numpy as np
 
+from utils.tacfrs import TRSpec
+
 from .bridge_client import RobotBridgeClient
 from .deployment import (
     SINGLE_RIGHT_ARM_PROFILE,
@@ -39,7 +41,7 @@ from .frs_config import (
 from .policy import Pi05RemotePolicy
 from .right_arm_adapter import expand_right_action, project_right_observation
 
-DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "deploy_pi05_frs.yaml"
+DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "tacfrs.yaml"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -231,7 +233,7 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
     task = str(observation_config["language_prompt"])
     warmup_runs = int(runtime.get("warmup_runs", 1))
 
-    policy_config = make_policy_config(config, config_path)
+    policy_config = make_policy_config(config, config_path, relative_to_config=True)
     backend, devices = _jax_runtime()
     print_startup_summary(
         config,
@@ -246,6 +248,7 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
     print(f"[startup] pi0.5 model loaded in {time.perf_counter() - load_started:.1f}s")
     frs = FRSRuntime(
         section(config, "frs"),
+        spec=TRSpec.from_config(config),
         config_path=config_path,
         policy=policy,
         source_sample_steps=sample_steps,

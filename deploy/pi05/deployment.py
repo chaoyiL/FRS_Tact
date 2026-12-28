@@ -111,7 +111,14 @@ def print_startup_summary(
     print(f"[startup] cameras={cameras}")
     print(f"[startup] jax_backend={backend} devices=[{device_text}]")
     if mode == "frs":
+        from utils.tacfrs import TRSpec
+
+        spec = TRSpec.from_config(config)
         frs = section(config, "frs")
+        print(
+            f"[startup] tacfrs={spec.tr_version} arms={spec.num_arms} "
+            f"output_per_arm={spec.output_dim_per_arm}"
+        )
         if config.get("task", 0) == 1:
             task1 = section(config, "task1")
             print(
@@ -322,12 +329,27 @@ def load_deployment_config(path: Path, mode: DeploymentMode) -> dict[str, Any]:
 
 
 def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[str, Any]:
-    """Load a standalone pi0.5 deployment YAML from its original bytes."""
+    """Load the TacFRS deploy section, or the standalone plain Pi0.5 YAML."""
     expected_data_type = _mode_data_type(mode)
     payload = yaml.safe_load(payload) or {}
     if not isinstance(payload, dict):
         raise ValueError("config root must be a mapping")
-    config = payload
+    if mode == "frs":
+        from utils.tacfrs import TRSpec
+
+        config = dict(section(payload, "deploy"))
+        spec = TRSpec.from_config(config)
+        config["model"] = spec.model_config(section(config, "model"))
+        config["observation"] = {
+            "single_arm_mode": spec.num_arms == 1,
+            "controlled_arm": "right" if spec.num_arms == 1 else None,
+            **section(config, "observation"),
+        }
+        frs = dict(section(config, "frs"))
+        frs.setdefault("tactile_keys", list(spec.tactile_keys))
+        config["frs"] = frs
+    else:
+        config = payload
     observation = section(config, "observation")
     if observation.get("data_type") != expected_data_type:
         raise ValueError(
@@ -346,17 +368,19 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
     return config
 
 
-def _resolve_local(value: str, config_path: Path) -> str:
+def _resolve_local(value: str, config_path: Path, *, relative_to_config: bool = False) -> str:
     if "://" in value:
         return value
     path = Path(value).expanduser()
     if path.is_absolute():
         return str(path)
     candidate = (config_path.parent / path).resolve()
-    return str(candidate) if candidate.exists() else value
+    return str(candidate) if relative_to_config or candidate.exists() else value
 
 
-def make_policy_config(config: Mapping[str, Any], config_path: Path) -> Pi05DeploymentConfig:
+def make_policy_config(
+    config: Mapping[str, Any], config_path: Path, *, relative_to_config: bool = False
+) -> Pi05DeploymentConfig:
     """Build the single pi0.5 policy contract from a loaded deployment config."""
     from .policy import Pi05DeploymentConfig
 
@@ -369,8 +393,8 @@ def make_policy_config(config: Mapping[str, Any], config_path: Path) -> Pi05Depl
     if not isinstance(empty, list):
         raise ValueError("model.empty_cameras must be a list")
     return Pi05DeploymentConfig(
-        checkpoint=_resolve_local(str(config["checkpoint"]), config_path),
-        assets_dir=_resolve_local(str(stats["dir"]), config_path),
+        checkpoint=_resolve_local(str(config["checkpoint"]), config_path, relative_to_config=relative_to_config),
+        assets_dir=_resolve_local(str(stats["dir"]), config_path, relative_to_config=relative_to_config),
         asset_id=str(stats["asset_id"]),
         camera_map={str(key): str(value) for key, value in camera_map.items()},
         empty_cameras=tuple(str(value) for value in empty),

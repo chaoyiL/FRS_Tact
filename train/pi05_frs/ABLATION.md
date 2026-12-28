@@ -1,4 +1,6 @@
-# Pi0.5 单手 FRS：decode 与 FM 目标消融
+# π0.5 历史单手 FRS 的 decode 与 FM 目标消融
+
+本页记录历史配方，模板为 [ablation_right.yaml](configs/ablation_right.yaml)。通过训练入口复跑时显式传入 `--ablation`。当前单任务版本及 TR-01、TR-02 消融见[训练说明](README.md)。
 
 2026-09-17 新增完整去掉触觉自适应监督的独立复跑：
 `outputs/pi05_frs_insert02_all_gt_ablation_20260917`。
@@ -55,7 +57,7 @@ Gate 仍按真实触觉变化计算，不能通过强制 Gate=1 实现消融，�
 
 三组共用 VLA、归一化统计、冻结触觉编码器、数据/cache、episode 划分、训练 seed=42、
 初始化、batch 顺序、采样随机数、网络结构和训练预算。默认训练 30 epochs，batch size 128，
-每 5 epochs 内部验证；其余参数来自 `configs/train_pi05_frs_right.yaml`。
+每 5 epochs 内部验证；其余参数来自 `configs/ablation_right.yaml`。
 insert_02 按 episode 划分 90% 训练、10% 内部验证。三组采用相同训练预算，
 仅评估由 insert_02 内部验证选出的 `best`。训练目录中的 `last` 保留用于恢复训练，不进行外部评估。
 

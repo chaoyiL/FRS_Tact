@@ -491,6 +491,10 @@ class CachedTactileEmbeddingBatches:
         self.repo_id = tuple(str(source["repo_id"]) for source in self.sources)
         self._embedding_caches: list[TactileEmbeddingCache] = []
         self._episode_starts: list[np.ndarray] = []
+        self._episode_ends: list[np.ndarray | None] = []
+        self._metadata: list[LeRobotDatasetMetadata] = []
+        self._aligned_sources_checked: set[int] = set()
+        self._aligned_states: dict[int, np.ndarray] = {}
         self.episode_baselines: dict[tuple[int, int], np.ndarray] = {}
 
         for source_index, source in enumerate(self.sources):
@@ -528,6 +532,8 @@ class CachedTactileEmbeddingBatches:
             )
             self._embedding_caches.append(cache)
             self._episode_starts.append(starts)
+            self._episode_ends.append(None)
+            self._metadata.append(metadata)
             print(
                 f"tactile_embedding_source={source_index}:{repo_id} "
                 f"frames={metadata.total_frames} episodes={metadata.total_episodes} "
@@ -548,6 +554,126 @@ class CachedTactileEmbeddingBatches:
         dataset_indices = self.pairs.metadata_values(global_indices, "dataset_index")
         episode_indices = self.pairs.metadata_values(global_indices, "episode_index")
         return source_indices, dataset_indices, episode_indices
+
+    def _aligned_bounds(
+        self, source_indices: np.ndarray, frames: np.ndarray, episodes: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        starts = np.empty_like(frames)
+        ends = np.empty_like(frames)
+        for source_index in np.unique(source_indices):
+            source_index = int(source_index)
+            metadata = self._metadata[source_index]
+            source_starts = self._episode_starts[source_index]
+            source_ends = self._episode_ends[source_index]
+            if source_ends is None:
+                source_ends = np.asarray(
+                    [int(metadata.episodes[i]["dataset_to_index"]) for i in range(metadata.total_episodes)],
+                    dtype=np.int64,
+                )
+                self._episode_ends[source_index] = source_ends
+            if source_index not in self._aligned_sources_checked:
+                config = self.pairs.sources[source_index].manifest.get("configuration") or {}
+                cached_repo = config.get("dataset_repo_id")
+                if isinstance(cached_repo, list) and len(cached_repo) == 1:
+                    cached_repo = cached_repo[0]
+                if cached_repo != self.repo_id[source_index]:
+                    raise ValueError(
+                        f"dataset source {source_index} repo does not match action cache: "
+                        f"{self.repo_id[source_index]!r} != {cached_repo!r}"
+                    )
+                cached_revision = config.get("dataset_revision")
+                if cached_revision is not None and metadata.revision != cached_revision:
+                    raise ValueError(
+                        f"dataset source {source_index} revision does not match action cache: "
+                        f"{metadata.revision!r} != {cached_revision!r}"
+                    )
+                if (
+                    len(source_starts) == 0
+                    or source_starts[0] != 0
+                    or source_ends[-1] != metadata.total_frames
+                    or np.any(source_ends <= source_starts)
+                    or np.any(source_starts[1:] != source_ends[:-1])
+                    or any(int(metadata.episodes[i]["episode_index"]) != i for i in range(len(source_starts)))
+                ):
+                    raise ValueError(f"invalid episode bounds for dataset source {source_index}")
+                self._aligned_sources_checked.add(source_index)
+            positions = np.flatnonzero(source_indices == source_index)
+            source_episodes = episodes[positions]
+            if np.any(source_episodes < 0) or np.any(source_episodes >= len(source_starts)):
+                raise IndexError(f"episode index out of range for source {source_index}")
+            starts[positions] = source_starts[source_episodes]
+            ends[positions] = source_ends[source_episodes]
+            if np.any(frames[positions] < starts[positions]) or np.any(frames[positions] >= ends[positions]):
+                raise ValueError(f"action cache frame is outside its episode for source {source_index}")
+        return starts, ends
+
+    def complete_indices(self, indices: Sequence[int] | np.ndarray) -> np.ndarray:
+        """Filter cache indices to complete history and nonterminal actions through t+H-1.
+
+        The last recorded frame is treated as terminal, as in the pilot.
+        Input order and duplicate indices are preserved.
+        """
+        from train.pi05_frs.utils.aligned_data import integer_vector
+
+        indices = integer_vector(indices, label="indices")
+        source_indices, frames, episodes = self._source_episode_frames(indices)
+        starts, ends = self._aligned_bounds(source_indices, frames, episodes)
+        horizon = int(self.pairs.manifest["action_horizon"])
+        if horizon <= 0:
+            raise ValueError("action horizon must be positive")
+        history = (self.tactile_window - 1) * self.history_stride
+        valid = (frames - starts >= history) & (ends - frames > horizon)
+        return indices[valid]
+
+    def aligned_conditions(
+        self, indices: Sequence[int] | np.ndarray, offsets: Sequence[int] | np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return per-row tactile history and normalized state at t+k, for 0 <= k < H.
+
+        The result shapes are [B, W, N, D] and [B, S]. Histories before the
+        episode start repeat its first frame, matching ``encode_cache_indices``.
+        Frames must remain inside the episode and have a corresponding action.
+        """
+        from train.pi05_frs.utils.aligned_data import integer_vector, load_normalized_states
+
+        indices = integer_vector(indices, label="indices")
+        offsets = integer_vector(offsets, label="offsets")
+        if offsets.shape != indices.shape:
+            raise ValueError(f"offsets must have one entry per index: {offsets.shape} != {indices.shape}")
+        horizon = int(self.pairs.manifest["action_horizon"])
+        if horizon <= 0 or np.any(offsets < 0) or np.any(offsets >= horizon):
+            raise ValueError(f"offsets must be in [0, {horizon})")
+        source_indices, frames, episodes = self._source_episode_frames(indices)
+        starts, ends = self._aligned_bounds(source_indices, frames, episodes)
+        if np.any(offsets >= ends - frames - 1):
+            raise ValueError("requested condition frame is outside the episode's action rows")
+        current = frames + offsets
+        history_offsets = np.arange(self.tactile_window - 1, -1, -1, dtype=np.int64) * self.history_stride
+        windows = np.maximum(current[:, None] - history_offsets, starts[:, None])
+        tactile = np.empty(
+            (len(indices), self.tactile_window, len(self.tactile_keys), self.resnet_embedding_dim),
+            dtype=np.float32,
+        )
+        state = np.empty((len(indices), int(self.pairs.manifest["state_dim"])), dtype=np.float32)
+        for source_index in np.unique(source_indices):
+            source_index = int(source_index)
+            positions = np.flatnonzero(source_indices == source_index)
+            cache = self._embedding_caches[source_index]
+            tactile[positions] = cache.get_many(windows[positions].reshape(-1)).reshape(
+                len(positions), self.tactile_window, len(self.tactile_keys), self.resnet_embedding_dim
+            )
+            if source_index not in self._aligned_states:
+                source_ends = self._episode_ends[source_index]
+                assert source_ends is not None  # _aligned_bounds loads and validates it above.
+                self._aligned_states[source_index] = load_normalized_states(
+                    self._metadata[source_index],
+                    self.pairs.sources[source_index],
+                    self.sources[source_index],
+                    self._episode_starts[source_index],
+                    source_ends,
+                )
+            state[positions] = self._aligned_states[source_index][current[positions]]
+        return tactile, state
 
     def _window_indices(self, cache_indices: Sequence[int] | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         source_indices, current_frames, episode_indices = self._source_episode_frames(cache_indices)

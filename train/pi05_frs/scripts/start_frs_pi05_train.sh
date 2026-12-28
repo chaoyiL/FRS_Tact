@@ -44,7 +44,7 @@ fail() {
 trap 'status=$?; printf "[frs-pi05] pipeline failed with exit code %s\n" "${status}" >&2; exit "${status}"' ERR
 
 usage() {
-    printf 'usage: %s [--check] [CONFIG]\n' "$0" >&2
+    printf 'usage: %s [--check] [--ablation] [CONFIG]\n' "$0" >&2
 }
 
 run_pipeline() {
@@ -77,7 +77,7 @@ run_pipeline() {
 
     log "training FRS decoder"
     FRS_PIPELINE_STAGE=train-frs "${TRAIN_PYTHON}" \
-        -m train.pi05_frs.tools.train_frs \
+        -m train.pi05_frs.tools.train_frs ${FRS_ABLATION_FLAG:-} \
         --config "${config_path}"
 
     log "pipeline completed"
@@ -85,11 +85,15 @@ run_pipeline() {
 
 main() {
     local check_only=0
+    export FRS_ABLATION_FLAG=""
     local config_path=""
     local output_dir inner
 
     while (($#)); do
         case "$1" in
+            --ablation)
+                export FRS_ABLATION_FLAG="--ablation"
+                ;;
             --check)
                 check_only=1
                 ;;
@@ -104,7 +108,7 @@ main() {
         esac
         shift
     done
-    config_path="${config_path:-${TRAIN_ROOT}/configs/train_pi05_frs_bimanual_gated.yaml}"
+    config_path="${config_path:-${REPO_ROOT}/configs/tacfrs.yaml}"
 
     [[ -x "${TRAIN_PYTHON}" ]] || fail "training Python is not executable: ${TRAIN_PYTHON}"
     # Preserve the venv's python symlink: resolving its target would bypass
@@ -121,7 +125,7 @@ main() {
     # Dependency-light schema/input validation happens before mkdir, JAX/model/GPU, or tmux.
     output_dir="$(
         FRS_PIPELINE_STAGE=validate "${TRAIN_PYTHON}" \
-            -m train.pi05_frs.tools.train_frs \
+            -m train.pi05_frs.tools.train_frs ${FRS_ABLATION_FLAG:-} \
             --config "${config_path}" --check --print-output
     )"
     [[ -n "${output_dir}" ]] || fail "configuration did not provide frs_training.output"

@@ -781,6 +781,14 @@ class MultiCachedPairs:
         indices = self.indices(split)
         if shuffle:
             indices = np.random.default_rng(seed).permutation(indices)
+        yield from self.batches_for_indices(indices, batch_size=batch_size)
+
+    def batches_for_indices(
+        self, indices: np.ndarray, *, batch_size: int
+    ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+        """按给定的全局样本顺序取冻结计划，保留跨数据源对应关系。"""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
         shape = (
             batch_size,
             int(self.manifest["action_horizon"]),

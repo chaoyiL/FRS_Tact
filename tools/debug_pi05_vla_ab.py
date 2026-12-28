@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 for _import_root in (ROOT, ROOT / "deploy/pi05/src"):
     if str(_import_root) not in sys.path:
         sys.path.insert(0, str(_import_root))
-DEFAULT_CONFIG = ROOT / "deploy/pi05/configs/deploy_pi05_frs.yaml"
+DEFAULT_CONFIG = ROOT / "configs/tacfrs.yaml"
 DEFAULT_OBSERVATION = (
     ROOT
     / "deploy/pi05/outputs/pi05_frs_observations/20260822_001132/step_000001"
@@ -226,7 +226,7 @@ def _load_runtime_inputs(config_path: Path, observation_dir: Path):
 
     resolved_config = Path(config_path).expanduser().resolve()
     config = load_deployment_config(resolved_config, "frs")
-    policy_config = make_policy_config(config, resolved_config)
+    policy_config = make_policy_config(config, resolved_config, relative_to_config=True)
     observation = load_saved_observation(observation_dir)
     prompt = str(section(config, "observation")["language_prompt"])
     seed = int(config.get("seed", 0))
@@ -285,12 +285,18 @@ def run_frs(config_path: Path, observation_dir: Path, output: Path) -> None:
 
     from deploy.pi05.deployment import section
     from deploy.pi05.frs_runtime import FRSRuntime
+    from deploy.pi05.frs_config import parse_gripper_hysteresis_config, parse_task_switch, parse_task1_motion_gain_config
+    from utils.tacfrs import TRSpec
     from deploy.pi05.policy import Pi05RemotePolicy
 
     config, policy_config, observation, metadata = _load_runtime_inputs(config_path, observation_dir)
     policy = Pi05RemotePolicy(policy_config)
     runtime = FRSRuntime(
         section(config, "frs"),
+        spec=TRSpec.from_config(config),
+        gripper_hysteresis=parse_gripper_hysteresis_config(config),
+        task=parse_task_switch(config),
+        task1_motion_gain=parse_task1_motion_gain_config(config),
         config_path=Path(config_path).expanduser().resolve(),
         policy=policy,
         source_sample_steps=int(metadata["num_steps"]),
@@ -382,12 +388,18 @@ def run_paired(
 
     from deploy.pi05.deployment import section
     from deploy.pi05.frs_runtime import FRSRuntime
+    from deploy.pi05.frs_config import parse_gripper_hysteresis_config, parse_task_switch, parse_task1_motion_gain_config
+    from utils.tacfrs import TRSpec
     from deploy.pi05.policy import Pi05RemotePolicy
 
     config, policy_config, observation, metadata = _load_runtime_inputs(config_path, observation_dir)
     policy = Pi05RemotePolicy(policy_config)
     runtime = FRSRuntime(
         section(config, "frs"),
+        spec=TRSpec.from_config(config),
+        gripper_hysteresis=parse_gripper_hysteresis_config(config),
+        task=parse_task_switch(config),
+        task1_motion_gain=parse_task1_motion_gain_config(config),
         config_path=Path(config_path).expanduser().resolve(),
         policy=policy,
         source_sample_steps=int(metadata["num_steps"]),

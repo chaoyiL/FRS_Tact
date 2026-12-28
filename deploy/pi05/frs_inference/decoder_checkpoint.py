@@ -10,7 +10,8 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx, traverse_util
 
-from .decoder import DecoderConfig, TactileConditionedFlowDecoder
+from utils.tacfrs import TRSpec
+from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
 
 PARAMS_NAME = "params.npz"
@@ -31,9 +32,12 @@ def _path_name(path: tuple[Any, ...]) -> str:
     return "/".join(f"{type(part).__name__}:{part}" for part in path)
 
 
-def load_checkpoint(directory: Path) -> tuple[TactileConditionedFlowDecoder, dict[str, Any]]:
+def load_checkpoint(
+    directory: Path, *, spec: TRSpec
+) -> tuple[TactileConditionedFlowDecoder, dict[str, Any]]:
     with (directory / CHECKPOINT_NAME).open(encoding="utf-8") as file:
         metadata = json.load(file)
+    spec.validate_checkpoint(metadata)
     config = DecoderConfig(**metadata["decoder_config"])
     model = TactileConditionedFlowDecoder(config, rngs=nnx.Rngs(0))
     state, full_template = _full_parameter_state(model)

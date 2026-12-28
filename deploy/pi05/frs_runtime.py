@@ -17,17 +17,14 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from utils.tacfrs import TRSpec
+from utils.tr_decoder import infer_learned_residual_gate
+
 from .frs_config import (
     GripperHysteresisConfig,
     Task1MotionGainConfig,
-    validate_frs_config_section,
 )
-from .frs_inference.decoder import (
-    DECODER_INPUT_VERSION,
-    decode_actions,
-    decode_bimanual_actions,
-    infer_learned_residual_gate,
-)
+from .frs_inference.decoder import decode_actions
 from .frs_inference.decoder_checkpoint import load_checkpoint as load_frs_checkpoint
 from .frs_inference.encoder_checkpoint import load_tactile_encoder
 from .frs_inference.encoder_config import tactile_clip_config_from_dict
@@ -39,18 +36,9 @@ if TYPE_CHECKING:
     from .policy import Pi05RemotePolicy
 
 
-_BIMANUAL_STEERED_ACTION_DIM = 20
-_COMPOSITE_GATED_LOSS_MODE = "composite_gated"
-_LEARNED_RESIDUAL_GATED_LOSS_MODE = "learned_residual_gated"
 _GRIPPER_ACTION_INDICES = (9, 19)
 _POSITION_ACTION_SLICES = (slice(0, 3), slice(10, 13))
 _ROTATION_ACTION_SLICES = (slice(3, 9), slice(13, 19))
-_BIMANUAL_TACTILE_KEY_BASENAMES = (
-    "tactile_left_0",
-    "tactile_right_0",
-    "tactile_left_1",
-    "tactile_right_1",
-)
 
 
 def _physical_gripper_indices(robot_action_dim: int) -> tuple[int, ...]:
@@ -188,13 +176,12 @@ def _select_latched_vla_translation(
     latched: tuple[bool, bool],
     config: GripperHysteresisConfig,
 ) -> tuple[np.ndarray, tuple[bool, bool]]:
-    for name, value in (
-        ("selected", selected),
-        ("vla_normalized", vla_normalized),
-        ("vla_action", vla_action),
-    ):
-        if value.shape != (20,) or not np.isfinite(value).all():
-            raise ValueError(f"{name} must be finite with shape (20,)")
+    if selected.shape not in ((20,), (32,)) or not np.isfinite(selected).all():
+        raise ValueError("selected must be finite with shape (20,) or (32,)")
+    if vla_normalized.shape != selected.shape or not np.isfinite(vla_normalized).all():
+        raise ValueError("vla_normalized must be finite and match selected")
+    if vla_action.shape != (20,) or not np.isfinite(vla_action).all():
+        raise ValueError("vla_action must be finite with shape (20,)")
     if len(latched) != 2 or any(type(value) is not bool for value in latched):
         raise ValueError("gripper latch state must contain two booleans")
 
@@ -382,104 +369,10 @@ def _require_equal(actual: Any, expected: Any, name: str) -> None:
         raise ValueError(f"FRS checkpoint mismatch for {name}: {actual!r} != {expected!r}")
 
 
-def _validate_loss_contract(
-    extra: Mapping[str, Any],
-    *,
-    action_dim: int,
-    tactile_keys: Sequence[str],
-) -> None:
-    loss_mode = extra.get("loss_mode")
-    if loss_mode == "gated":
-        return
-    if loss_mode == _LEARNED_RESIDUAL_GATED_LOSS_MODE:
-        expected = {
-            "loss_objective_version": 3,
-            "model_architecture": "single_arm_vla_residual_gate_v1",
-            "action_dim": 10,
-            "steered_action_dim": 9,
-            "gripper_index": 9,
-            "gripper_policy": "vla_runtime_preserved",
-            "gate_granularity": "chunk",
-            "residual_parameterization": "bounded_normalized_vla_additive",
-            "gate_label_policy": "arm9_chunk_mse_two_threshold",
-        }
-        for field, value in expected.items():
-            _require_equal(extra.get(field), value, field)
-        _require_equal(action_dim, 10, "action_dim")
-        try:
-            safe = float(extra["oracle_safe_mse_threshold"])
-            repair = float(extra["oracle_repair_mse_threshold"])
-            residual_bound = float(extra["residual_bound"])
-        except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(
-                "learned_residual_gated checkpoint is missing valid oracle thresholds "
-                "or residual_bound"
-            ) from error
-        if not all(math.isfinite(value) for value in (safe, repair, residual_bound)):
-            raise ValueError("learned_residual_gated numeric metadata must be finite")
-        if not 0.0 <= safe < repair:
-            raise ValueError(
-                "learned_residual_gated oracle thresholds must satisfy 0 <= safe < repair"
-            )
-        if residual_bound <= 0.0:
-            raise ValueError("learned_residual_gated residual_bound must be positive")
-        return
-    if loss_mode == _COMPOSITE_GATED_LOSS_MODE:
-        objective_version = extra.get("loss_objective_version")
-        if objective_version == 1:
-            expected = {
-                "endpoint_policy": "scalar_three_region_composite",
-                "decode_policy": "scalar_three_region_composite",
-            }
-        elif objective_version == 2:
-            expected = {
-                "endpoint_policy": "scalar_three_region_arm9_vla_gripper",
-                "decode_policy": "scalar_three_region_arm9_vla_gripper",
-                "action_dim": 10,
-                "steered_action_dim": 9,
-                "gripper_index": 9,
-                "gripper_policy": "vla_endpoint_preserved",
-            }
-        else:
-            raise ValueError(
-                "FRS checkpoint mismatch for loss_objective_version: "
-                f"{objective_version!r} is unsupported"
-            )
-        for field, value in expected.items():
-            _require_equal(extra.get(field), value, field)
-        return
-    if loss_mode != "bimanual_gated":
-        raise ValueError(f"unsupported FRS loss_mode: {loss_mode!r}")
-    if action_dim not in {20, 32}:
-        raise ValueError(f"unsupported bimanual FRS action_dim: {action_dim!r}")
-    expected = {
-        "loss_objective_version": 2,
-        "loss_weighting_version": 7,
-        "action_dim": action_dim,
-        "steered_action_dim": 20,
-        "action_slices": {"left": [0, 10], "right": [10, 20]},
-        "wrist_token_indices": {"left": [0, 1], "right": [2, 3]},
-        "tactile_key_basenames": list(_BIMANUAL_TACTILE_KEY_BASENAMES),
-        "padded_tail_policy": "vla_endpoint_masked",
-    }
-    for field, value in expected.items():
-        _require_equal(extra.get(field), value, field)
-    basenames = tuple(str(key).rsplit(".", 1)[-1] for key in tactile_keys)
-    if basenames != _BIMANUAL_TACTILE_KEY_BASENAMES:
-        raise ValueError(
-            "frs.tactile_keys must contain the fixed bimanual tactile key order "
-            f"{_BIMANUAL_TACTILE_KEY_BASENAMES!r}, got {basenames!r}"
-        )
-
-
 def _checkpoint_gate_contract(
     extra: Mapping[str, Any],
 ) -> tuple[float, float, float] | None:
-    if not (
-        extra.get("loss_mode") == _COMPOSITE_GATED_LOSS_MODE
-        and extra.get("loss_objective_version") == 2
-        and extra.get("steered_action_dim") == 9
-    ):
+    if extra.get("loss_mode") not in {"composite_nearest", "aligned_composite"}:
         return None
     try:
         tau = float(extra["gate_tau"])
@@ -548,6 +441,7 @@ class FRSRuntime:
         self,
         raw_config: Mapping[str, Any],
         *,
+        spec: TRSpec,
         config_path: Path,
         policy: Pi05RemotePolicy,
         source_sample_steps: int,
@@ -556,6 +450,7 @@ class FRSRuntime:
         task1_motion_gain: Task1MotionGainConfig | None = None,
     ) -> None:
         self.policy = policy
+        self.spec = spec
         self.gripper_hysteresis = gripper_hysteresis
         if isinstance(task, bool) or not isinstance(task, int) or task not in (0, 1):
             raise ValueError("task must be 0 or 1")
@@ -564,6 +459,11 @@ class FRSRuntime:
             raise ValueError("single-right-arm FRS deployment requires task=0")
         self._gripper_action_indices = _physical_gripper_indices(
             policy.config.robot_action_dim
+        )
+        if policy.config.robot_action_dim != spec.num_arms * 10:
+            raise ValueError("TacFRS num_arms does not match the policy robot action width")
+        self._vla_gripper_action_indices = (
+            self._gripper_action_indices if spec.output_dim_per_arm == 9 else ()
         )
         if task == 1 and task1_motion_gain is None:
             raise ValueError("task1_motion_gain is required when task is 1")
@@ -578,7 +478,11 @@ class FRSRuntime:
             else task1_motion_gain
         )
         self.config = parse_frs_config(raw_config, config_path=config_path)
-        self.model, self.metadata = load_frs_checkpoint(self.config.checkpoint)
+        if self.config.tactile_keys != spec.tactile_keys:
+            raise ValueError("frs.tactile_keys do not match the TacFRS arm contract")
+        if self.config.hard_low_gate_bypass and (spec.num_arms != 1 or spec.residual):
+            raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or TR-07")
+        self.model, self.metadata = load_frs_checkpoint(self.config.checkpoint, spec=spec)
         self.encoder = load_tactile_encoder(self.config.tactile_encoder_checkpoint)
         encoder_config = tactile_clip_config_from_dict(self.encoder.metadata["tactile_clip_config"])
         self.embedding_dim = int(encoder_config.embedding_dim)
@@ -615,11 +519,9 @@ class FRSRuntime:
     def _validate_contract(self, *, source_sample_steps: int) -> None:
         decoder = self.model.config
         pc = self.policy.config
-        _require_equal(decoder.action_dim, pc.action_dim, "action_dim")
         _require_equal(decoder.action_horizon, pc.action_horizon, "action_horizon")
         _require_equal(decoder.num_tactile_tokens, len(self.config.tactile_keys), "tactile tokens")
         _require_equal(decoder.resnet_embedding_dim, self.embedding_dim, "embedding_dim")
-        _require_equal(decoder.decoder_input_version, DECODER_INPUT_VERSION, "decoder_input_version")
         if decoder.state_conditioning:
             _require_equal(decoder.state_dim, pc.state_dim, "state_dim")
         expected_window = resolve_tactile_window(
@@ -630,24 +532,15 @@ class FRSRuntime:
         extra = self.metadata.get("extra_metadata")
         if not isinstance(extra, Mapping):
             raise ValueError("FRS checkpoint is missing extra_metadata")
-        _validate_loss_contract(
-            extra,
-            action_dim=decoder.action_dim,
-            tactile_keys=self.config.tactile_keys,
+        _require_equal(extra.get("action_dim"), pc.action_dim, "cached VLA action_dim")
+        self._gate_contract = (
+            _checkpoint_gate_contract(extra) if self.spec.num_arms == 1 else None
         )
-        gate_contract = _checkpoint_gate_contract(extra)
-        if self.config.hard_low_gate_bypass and gate_contract is None:
+        if self.config.hard_low_gate_bypass and self._gate_contract is None:
             raise ValueError(
-                "frs.hard_low_gate_bypass requires a single-arm composite_gated "
-                "objective-v2 checkpoint"
+                "frs.hard_low_gate_bypass requires a single-arm TR-04 or TR-07 checkpoint"
             )
-        learned_residual = extra.get("loss_mode") == _LEARNED_RESIDUAL_GATED_LOSS_MODE
-        expected_output_mode = "learned_residual_gate" if learned_residual else "flow"
-        _require_equal(
-            getattr(decoder, "output_mode", "flow"),
-            expected_output_mode,
-            "decoder output_mode",
-        )
+        learned_residual = self.spec.residual
         if learned_residual:
             _require_equal(
                 float(getattr(decoder, "residual_bound", float("nan"))),
@@ -655,17 +548,10 @@ class FRSRuntime:
                 "decoder residual_bound",
             )
         _require_equal(int(extra.get("history_stride", 0)), self.config.history_stride, "history_stride")
-        if not learned_residual:
-            _require_equal(
-                str(extra.get("aux_decode_solver")),
-                self.config.decode_solver,
-                "decode_solver",
-            )
-            _require_equal(
-                int(extra.get("aux_decode_steps", 0)),
-                self.config.decode_steps,
-                "decode_steps",
-            )
+        _require_equal(
+            extra.get("tactile_window_divisor"), self.config.tactile_window_divisor,
+            "tactile_window_divisor",
+        )
         deployed_fingerprint = None
         if self.config.verify_source_checkpoint_fingerprint:
             deployed_fingerprint = _checkpoint_fingerprint(self.policy.checkpoint)
@@ -725,42 +611,19 @@ class FRSRuntime:
             raise ValueError(f"normalized FRS state must be finite with shape {expected}")
         return normalized
 
-    def _uses_bimanual_decode(self) -> bool:
-        extra = self.metadata.get("extra_metadata")
-        return bool(
-            isinstance(extra, Mapping)
-            and extra.get("loss_mode") == "bimanual_gated"
-        )
-
     def _uses_learned_residual_gate(self) -> bool:
-        extra = self.metadata.get("extra_metadata")
-        return bool(
-            isinstance(extra, Mapping)
-            and extra.get("loss_mode") == _LEARNED_RESIDUAL_GATED_LOSS_MODE
-            and extra.get("loss_objective_version") == 3
-        )
+        return self.spec.residual
 
     def _decode_action_chunk(
         self,
         x_base: Any,
         tactile: Any,
         *,
-        frozen_endpoint: Any,
         state: jax.Array | None,
     ) -> jax.Array:
         kwargs: dict[str, Any] = {}
         if state is not None:
             kwargs["state"] = state
-        if self._uses_bimanual_decode():
-            return decode_bimanual_actions(
-                self.model,
-                x_base,
-                tactile,
-                frozen_endpoint=frozen_endpoint,
-                num_steps=self.config.decode_steps,
-                solver=self.config.decode_solver,
-                **kwargs,
-            )
         return decode_actions(
             self.model,
             x_base,
@@ -778,26 +641,31 @@ class FRSRuntime:
         frozen_endpoint: Any,
         state: jax.Array | None,
     ) -> tuple[jax.Array, jax.Array | None, jax.Array | None]:
+        indices = jnp.asarray(self.spec.indices, dtype=jnp.int32)
+        endpoint = jnp.asarray(frozen_endpoint, dtype=jnp.float32)
+        compact_endpoint = jnp.take(endpoint, indices, axis=-1)
         if self._uses_learned_residual_gate():
             assert self._episode_baseline is not None
             executed, residual, gate_logits = infer_learned_residual_gate(
                 self.model,
-                jnp.asarray(frozen_endpoint, dtype=jnp.float32),
+                compact_endpoint,
                 tactile,
                 jnp.asarray(self._episode_baseline[None, ...], dtype=jnp.float32),
                 state=state,
             )
-            return executed, residual, gate_logits
-        return (
-            self._decode_action_chunk(
-                x_base,
+        else:
+            compact_base = jnp.take(jnp.asarray(x_base, dtype=jnp.float32), indices, axis=-1)
+            executed = self._decode_action_chunk(
+                compact_base,
                 tactile,
-                frozen_endpoint=frozen_endpoint,
                 state=state,
-            ),
-            None,
-            None,
-        )
+            )
+            residual, gate_logits = None, None
+        if executed.shape != compact_endpoint.shape:
+            raise ValueError(
+                f"TacFRS compact output must have shape {compact_endpoint.shape}, got {executed.shape}"
+            )
+        return endpoint.at[..., indices].set(executed), residual, gate_logits
 
     @staticmethod
     def _readonly(value: Any) -> np.ndarray:
@@ -951,30 +819,20 @@ class FRSRuntime:
         expected = (1, self.policy.config.action_horizon, self.policy.config.action_dim)
         if array.shape != expected:
             raise ValueError(f"FRS output must be finite with shape {expected}, got {array.shape}")
-        extra = self.metadata.get("extra_metadata")
-        bimanual = (
-            isinstance(extra, Mapping)
-            and extra.get("loss_mode") == "bimanual_gated"
-        )
         safety_width = int(self.policy.config.robot_action_dim)
-        if bimanual and safety_width != _BIMANUAL_STEERED_ACTION_DIM:
-            raise ValueError("bimanual_gated FRS requires a 20D robot action contract")
         array = np.array(array, copy=True)
         if array.shape[-1] > safety_width:
             array[..., safety_width:] = self._action_vla_normalized[..., safety_width:]
-        array[..., self._gripper_action_indices] = self._action_vla_normalized[
-            ..., self._gripper_action_indices
-        ]
+        if self._vla_gripper_action_indices:
+            array[..., self._vla_gripper_action_indices] = self._action_vla_normalized[
+                ..., self._vla_gripper_action_indices
+            ]
         if not np.isfinite(array).all():
             raise ValueError(f"FRS output must be finite with shape {expected}, got {array.shape}")
         residual_clamped = False
         residual_limit = getattr(self.config, "max_normalized_residual_abs", None)
         if residual_limit is not None:
-            arm_indices = tuple(
-                index
-                for index in range(safety_width)
-                if index not in self._gripper_action_indices
-            )
+            arm_indices = self.spec.indices
             residual = (
                 array[..., arm_indices]
                 - self._action_vla_normalized[..., arm_indices]
@@ -1040,9 +898,7 @@ class FRSRuntime:
         change = tactile_change_from_tokens(current[None, ...], self._episode_baseline[None, ...])
         encode_finished = time.time()
         extra = self.metadata.get("extra_metadata")
-        gate_contract = (
-            _checkpoint_gate_contract(extra) if isinstance(extra, Mapping) else None
-        )
+        gate_contract = self._gate_contract
         gate_weight = None
         low_gate_bypassed = False
         if gate_contract is not None:
@@ -1081,7 +937,7 @@ class FRSRuntime:
                     jax.device_get(learned_residual), dtype=np.float32
                 )
                 learned_residual_array = residual_array
-                expected_residual = self._action_vla_normalized.shape[:-1] + (9,)
+                expected_residual = self._action_vla_normalized.shape[:-1] + (self.spec.action_dim,)
                 if (
                     residual_array.shape != expected_residual
                     or not np.isfinite(residual_array).all()
@@ -1113,9 +969,10 @@ class FRSRuntime:
             weights = np.exp(-self.config.temporal_ensemble_coeff * ages)
             selected = np.average(np.stack(candidates), axis=0, weights=weights)
         selected = np.array(selected, dtype=np.float32, copy=True)
-        selected[list(self._gripper_action_indices)] = self._action_vla_normalized[
-            0, action_index, list(self._gripper_action_indices)
-        ]
+        if self._vla_gripper_action_indices:
+            selected[list(self._vla_gripper_action_indices)] = self._action_vla_normalized[
+                0, action_index, list(self._vla_gripper_action_indices)
+            ]
         if self.task == 1:
             selected, self._vla_translation_latched = _select_latched_vla_translation(
                 selected,
@@ -1138,9 +995,10 @@ class FRSRuntime:
                 latched=self._vla_translation_latched,
                 config=self.task1_motion_gain,
             )
-        robot_selected[list(self._gripper_action_indices)] = self._action_vla[
-            0, action_index, list(self._gripper_action_indices)
-        ]
+        if self._vla_gripper_action_indices:
+            robot_selected[list(self._vla_gripper_action_indices)] = self._action_vla[
+                0, action_index, list(self._vla_gripper_action_indices)
+            ]
         diagnostics = FRSDiagnostics(
             float(change[0]),
             delta,

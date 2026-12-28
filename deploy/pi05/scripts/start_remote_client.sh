@@ -87,6 +87,16 @@ if [[ -z "${VB_ROBOT_TOKEN:-}" ]]; then
 fi
 
 if [[ "${CHECK_ONLY}" == true ]]; then
+    if [[ "${MODE}" == "frs" ]]; then
+        PYTHONSAFEPATH=1 PYTHONPATH="${DEPLOY_ROOT}/src:${ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
+            "${PYTHON_BIN}" -c '
+from pathlib import Path
+import sys
+from deploy.pi05.deployment import load_deployment_config
+from utils.tacfrs import TRSpec
+print(TRSpec.from_config(load_deployment_config(Path(sys.argv[1]), "frs")))
+' "${CONFIG}"
+    fi
     echo "mode=${MODE}"
     echo "config=${CONFIG}"
     echo "token_source=${token_source}"
@@ -102,5 +112,11 @@ PYTHON_ARGS=(-m "${ENTRYPOINT}" --config "${CONFIG_ABSOLUTE}")
 if [[ -n "${MAX_ITERATIONS}" ]]; then
     PYTHON_ARGS+=(--max-iterations "${MAX_ITERATIONS}")
 fi
-cd "${DEPLOY_ROOT}"
+if [[ "${MODE}" == "frs" ]]; then
+    # Keep the private Pi0.5 source ahead of the repository's other lerobot tree.
+    export PYTHONSAFEPATH=1
+    cd "${ROOT}"
+else
+    cd "${DEPLOY_ROOT}"
+fi
 exec "${PYTHON_BIN}" "${PYTHON_ARGS[@]}"

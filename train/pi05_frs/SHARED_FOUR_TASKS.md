@@ -187,12 +187,12 @@ bash train/pi05_frs/scripts/start_frs_pi05_shared_train.sh --prepare-task insert
 bash train/pi05_frs/scripts/start_frs_pi05_shared_train.sh --train-only
 ```
 
-`train.py` 也提供对应入口（应在专用 FRS 环境、私有 `lerobot` 路径下运行）：
+`tools/train_shared_frs.py` 也提供对应入口（应在专用 FRS 环境、私有 `lerobot` 路径下运行）：
 
 ```bash
 PYTHONPATH="$PWD/train/pi05_frs/src:$PWD" "$TRAIN_PI05_FRS_PYTHON" \
-  -m train.pi05_frs.train \
-  --shared-config train/pi05_frs/configs/train_pi05_frs_shared_four_tasks.yaml \
+  -m train.pi05_frs.tools.train_shared_frs \
+  --config train/pi05_frs/configs/train_pi05_frs_shared_four_tasks.yaml \
   --train-only
 ```
 

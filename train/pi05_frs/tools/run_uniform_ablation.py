@@ -154,8 +154,8 @@ def run(root: Path) -> None:
                     config["frs_training"].update(resume=True, resume_from=None)
                     config_path = config_path.with_name(f"{name}.resume.yaml")
                     config_path.write_text(yaml.safe_dump(config, sort_keys=False))
-                execute(f"check_{scope}_{name}", "train.pi05_frs.tools.train_frs", ["--config", config_path, "--check"])
-                execute(f"train_{scope}_{name}", "train.pi05_frs.tools.train_frs", ["--config", config_path])
+                execute(f"check_{scope}_{name}", "train.pi05_frs.tools.train_frs", ["--ablation", "--config", config_path, "--check"])
+                execute(f"train_{scope}_{name}", "train.pi05_frs.tools.train_frs", ["--ablation", "--config", config_path])
                 if read_json(root / scope / "runs" / name / "last/checkpoint.json").get("epoch") != manifest["epochs"]:
                     raise ValueError(f"missing final checkpoint: {scope}/{name}")
             evaluation = root / scope / "evaluation/train/best"

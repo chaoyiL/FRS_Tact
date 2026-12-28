@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-export PI05_DEPLOY_CONFIG="${PI05_DEPLOY_CONFIG:-${ROOT}/deploy/pi05/configs/deploy_pi05_frs_right.yaml}"
-exec bash "${ROOT}/deploy/pi05/scripts/start_pi05_frs.sh" "$@"
+echo "此旧入口已停用。请在 configs/tacfrs.yaml 的 deploy 段设置 num_arms 和右臂配置，再运行 start_pi05_frs.sh。" >&2
+exit 2

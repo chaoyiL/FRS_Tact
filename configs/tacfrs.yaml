@@ -1,0 +1,167 @@
+# 单任务 TacFRS。训练路径相对仓库根目录。使用前按实际资产填写路径和相机映射。
+train:
+  tr_version: TR-04  # TR-04 / TR-06 / TR-07
+  num_arms: 1
+  output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
+  checkpoint: checkpoints/model/pi05_task3_0830_1w
+  allow_download: false
+  datasets:
+  - repo_id: KaiyueChen/insert_02
+    root: data/lerobot_v30/KaiyueChen/insert_02
+    action_key: action
+  action_cache:
+    root: train/pi05_frs/outputs/insert02/actions
+    model_sample_steps: 10
+    reverse_steps: 50
+    reverse_solver: slerpflow
+    batch_size: 64
+    load_workers: 4
+    flush_every: 8
+    inference_seed: 0
+    split_seed: 42
+    val_fraction: 0.1
+    frame_stride: 5
+    drop_tail_action_chunks: 1
+    max_episodes: null
+    max_samples: null
+    num_train_episodes: 32
+    num_val_episodes: 24
+  tactile_embedding_cache:
+    enabled: true
+    root: train/pi05_frs/outputs/insert02/tactile
+    dtype: float16
+    precompute_batch_size: 128
+    precompute_num_workers: 4
+    precompute_prefetch_factor: 2
+    precompute_video_backend: torchcodec
+    precompute_flush_every: 20
+  model:
+    # 默认 camera0 为左腕、camera1 为右腕。单臂仅用右腕，训练数据可显式配置 camera_map。
+    use_tactile_encoder: true
+    tactile_encoder_path: checkpoints/encoder/encoder_ckpt_0824
+    freeze_tactile_encoder: true
+    tactile_embedding_dim: 512
+    tactile_image_size: 224
+    state_conditioning: true
+    state_dropout_rate: 0.1
+    action_horizon: 50
+    paligemma_variant: gemma_2b_lora
+    action_expert_variant: gemma_300m_lora
+  norm_stats:
+    dir: checkpoints/model/pi05_task3_0830_1w/assets
+    asset_id: insert_0102_train90
+    use_quantile_norm: true
+  frs_training:
+    # TR-07 可单独设置 sampled_step_weight，默认 0.5，整块权重为其补数。
+    output: train/pi05_frs/outputs/insert02/tr04
+    tactile_window_divisor: 5
+    history_stride: 3
+    gate_tau: 0.4
+    gate_temperature: 0.1
+    aux_decode_weight: 4.0
+    aux_decode_steps: 10
+    aux_decode_solver: fireflow
+    # Safety、Rank、Repair 的权重和 margin 仅用于 TR-04。
+    low_gate_safety_weight: 0.5
+    low_gate_safety_margin: 0.03
+    # 三段 Gate 的两个阈值由 TR-04 和 TR-07 共用。
+    rank_low_gate_threshold: 0.3
+    rank_high_gate_threshold: 0.7
+    rank_weight: 4.0
+    rank_margin: 0.0
+    repair_weight: 2.0
+    repair_margin: 0.0
+    model_dim: 256
+    depth: 6
+    num_heads: 4
+    mlp_ratio: 4
+    learning_rate: 0.0003
+    weight_decay: 0.0001
+    grad_clip_norm: 1.0
+    warmup_epochs: 2
+    lr_reference_dim: 256
+    min_lr_ratio: 0.1
+    lr_schedule: cosine
+    batch_size: 32
+    epochs: 12
+    validation_steps: 10
+    eval_every: 1
+    seed: 42
+    resume: false
+    resume_from: null
+
+# 部署独立读取此段。相对资产路径以本文件所在目录为基准。
+deploy:
+  tr_version: TR-04  # TR-04 / TR-06 / TR-07
+  num_arms: 1
+  output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
+  checkpoint: ../checkpoints/model/pi05_task3_0830_1w
+  seed: 0
+  num_steps: 10
+  task: 0
+  model:
+    action_horizon: 50
+    paligemma_variant: gemma_2b_lora
+    action_expert_variant: gemma_300m_lora
+    empty_cameras: []
+  norm_stats:
+    dir: ../checkpoints/model/pi05_task3_0830_1w/assets
+    asset_id: insert_0102_train90
+    use_quantile_norm: true
+  frs:
+    enabled: true
+    checkpoint: ../train/pi05_frs/outputs/insert02/tr04/best
+    tactile_encoder_checkpoint: ../checkpoints/encoder/encoder_ckpt_0824
+    tactile_window_divisor: 5
+    history_stride: 3
+    reverse_steps: 50
+    reverse_solver: slerpflow
+    decode_steps: 10
+    decode_solver: fireflow
+    steering_protection_interval_s: null
+    temporal_ensemble_coeff: 0.1
+    gripper_gain: null
+    verify_source_checkpoint_fingerprint: false
+    max_normalized_action_abs: 8.0
+    max_normalized_delta_rms: 4.0
+    hard_low_gate_bypass: false
+    max_normalized_residual_abs: 0.5
+  connection:
+    address: 127.0.0.1
+    port: 26421
+    add_port: true
+    retry_interval_s: 1.0
+    ping_interval_s: 20.0
+    ping_timeout_s: 20.0
+    observation_timeout_s: 30.0
+    action_ack_timeout_s: 30.0
+    token: null
+    token_env: VB_ROBOT_TOKEN
+    require_token: true
+  observation:
+    data_type: vitac
+    language_prompt: Firstly, use the hand to pick up the tube and then insert it back.
+    no_state_obs_mode: false
+  control:
+    control_frequency: 10.0
+    controller_frequency: 80.0
+    action_horizon: 50
+    steps_per_inference: 50
+  gripper:
+    hysteresis_enabled: false
+    left_close_threshold: 0.08
+    left_reopen_threshold: 0.1
+    left_closed_command: 0.01
+    right_close_threshold: 0.105
+    right_reopen_threshold: 0.115
+    right_closed_command: 0.01
+  runtime:
+    auto_start: false
+    warmup_runs: 1
+    status_interval_s: 2.0
+    max_iterations: 0
+  logging:
+    save_observations: true
+    output_dir: outputs/pi05_frs_right_observations
+    save_every: 1
+    queue_size: 32

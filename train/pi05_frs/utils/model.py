@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import inspect
 import math
 from functools import partial
@@ -14,6 +13,15 @@ import numpy as np
 import optax
 from flax import nnx
 
+from utils.tr_decoder import (
+    DEFAULT_GRU_HIDDEN_DIM as DEFAULT_GRU_HIDDEN_DIM,
+    DEFAULT_RESNET_EMBEDDING_DIM as DEFAULT_RESNET_EMBEDDING_DIM,
+    DECODER_INPUT_VERSION as DECODER_INPUT_VERSION,
+    DecoderConfig as DecoderConfig,
+    TactileConditionedFlowDecoder,
+    apply_learned_residual_gate,
+    infer_learned_residual_gate,
+)
 from train.pi05_frs.utils.bimanual_schema import (
     LEFT_ACTION_SLICE,
     RIGHT_ACTION_SLICE,
@@ -30,9 +38,6 @@ FlowSolver = Literal["euler", "fireflow"]
 _OPTIMIZER_UPDATE_REQUIRES_MODEL = (
     "model" in inspect.signature(nnx.Optimizer.update).parameters
 )
-DEFAULT_GRU_HIDDEN_DIM = 256
-DEFAULT_RESNET_EMBEDDING_DIM = 512
-DECODER_INPUT_VERSION = 2
 LOSS_COMPONENT_NAMES = ("gt_fm", "vla_fm", "low_safety", "decode", "rank", "repair")
 TRAIN_LOSS_COMPONENT_NAMES = (
     "gt_fm",
@@ -45,329 +50,6 @@ TRAIN_LOSS_COMPONENT_NAMES = (
 )
 
 
-@dataclasses.dataclass(frozen=True)
-class DecoderConfig:
-    action_dim: int
-    action_horizon: int
-    tactile_window: int
-    gru_hidden_dim: int = DEFAULT_GRU_HIDDEN_DIM
-    resnet_embedding_dim: int = DEFAULT_RESNET_EMBEDDING_DIM
-    model_dim: int = 128
-    depth: int = 4
-    num_heads: int = 4
-    mlp_ratio: int = 4
-    num_tactile_tokens: int = 4
-    state_conditioning: bool = False
-    state_dim: int = 0
-    decoder_input_version: int = DECODER_INPUT_VERSION
-    output_mode: str = "flow"
-    residual_bound: float = 0.5
-    tactile_token_identity: bool = False
-
-    def __post_init__(self) -> None:
-        if min(
-            self.action_dim,
-            self.action_horizon,
-            self.tactile_window,
-            self.gru_hidden_dim,
-            self.resnet_embedding_dim,
-            self.model_dim,
-            self.depth,
-            self.num_heads,
-            self.mlp_ratio,
-            self.num_tactile_tokens,
-        ) <= 0:
-            raise ValueError("All decoder dimensions must be positive.")
-        if self.model_dim % self.num_heads:
-            raise ValueError(
-                f"model_dim ({self.model_dim}) must be divisible by num_heads ({self.num_heads})."
-            )
-        if self.state_conditioning and self.state_dim <= 0:
-            raise ValueError("state_dim must be positive when state_conditioning is enabled.")
-        if self.decoder_input_version != DECODER_INPUT_VERSION:
-            raise ValueError(
-                f"decoder_input_version must be {DECODER_INPUT_VERSION}, "
-                f"got {self.decoder_input_version}."
-            )
-        if self.output_mode not in ("flow", "learned_residual_gate"):
-            raise ValueError(f"unsupported decoder output_mode: {self.output_mode!r}")
-        if not math.isfinite(self.residual_bound) or self.residual_bound <= 0.0:
-            raise ValueError(
-                f"residual_bound must be finite and positive, got {self.residual_bound}"
-            )
-        if self.output_mode == "learned_residual_gate" and self.action_dim != 10:
-            raise ValueError("learned_residual_gate requires action_dim=10")
-
-    @property
-    def tactile_token_dim(self) -> int:
-        """Cross-attn token feature size (== GRU hidden dim)."""
-
-        return self.gru_hidden_dim
-
-
-def sinusoidal_embedding(x: Array, dim: int, max_period: float = 10_000.0) -> Array:
-    half = dim // 2
-    frequencies = jnp.exp(-math.log(max_period) * jnp.arange(half) / max(half - 1, 1))
-    arguments = x[..., None] * frequencies
-    embedding = jnp.concatenate([jnp.sin(arguments), jnp.cos(arguments)], axis=-1)
-    if dim % 2:
-        embedding = jnp.pad(embedding, [(0, 0)] * x.ndim + [(0, 1)])
-    return embedding
-
-
-def sequence_position_embedding(length: int, dim: int) -> Array:
-    return sinusoidal_embedding(jnp.arange(length, dtype=jnp.float32), dim)
-
-
-class TimeMLP(nnx.Module):
-    def __init__(self, dim: int, *, rngs: nnx.Rngs):
-        self.dim = dim
-        self.fc1 = nnx.Linear(dim, 4 * dim, rngs=rngs)
-        self.fc2 = nnx.Linear(4 * dim, dim, rngs=rngs)
-
-    def __call__(self, t: Array) -> Array:
-        hidden = nnx.silu(self.fc1(sinusoidal_embedding(t, self.dim)))
-        return self.fc2(hidden)
-
-
-class SharedTactileGRU(nnx.Module):
-    """Shared single-layer GRU: ``[B, T, D] → [B, H]`` final hidden."""
-
-    def __init__(self, input_dim: int, hidden_dim: int, *, rngs: nnx.Rngs):
-        self.input_dim = input_dim
-        self.hidden_dim = hidden_dim
-        self.cell = nnx.GRUCell(input_dim, hidden_dim, rngs=rngs)
-
-    def __call__(self, xs: Array) -> Array:
-        if xs.ndim != 3:
-            raise ValueError(f"Expected GRU inputs [B, T, D], got {xs.shape}.")
-        if xs.shape[-1] != self.input_dim:
-            raise ValueError(
-                f"Expected input_dim={self.input_dim}, got {xs.shape[-1]}."
-            )
-        batch_size = xs.shape[0]
-        carry = jnp.zeros((batch_size, self.hidden_dim), dtype=xs.dtype)
-        xs_time_major = jnp.swapaxes(xs, 0, 1)  # [T, B, D]
-
-        def step(carry_t: Array, x_t: Array) -> tuple[Array, Array]:
-            new_carry, output = self.cell(carry_t, x_t)
-            return new_carry, output
-
-        final_carry, _ = jax.lax.scan(step, carry, xs_time_major)
-        return final_carry
-
-
-class ConditionedTransformerBlock(nnx.Module):
-    """Self-attn on action tokens, then cross-attn to tactile tokens, then MLP."""
-
-    def __init__(self, dim: int, num_heads: int, mlp_ratio: int, *, rngs: nnx.Rngs):
-        self.norm_self = nnx.LayerNorm(dim, rngs=rngs)
-        self.self_attention = nnx.MultiHeadAttention(
-            num_heads=num_heads,
-            in_features=dim,
-            qkv_features=dim,
-            out_features=dim,
-            dropout_rate=0.0,
-            decode=False,
-            rngs=rngs,
-        )
-        self.norm_cross_q = nnx.LayerNorm(dim, rngs=rngs)
-        self.norm_cross_kv = nnx.LayerNorm(dim, rngs=rngs)
-        self.cross_attention = nnx.MultiHeadAttention(
-            num_heads=num_heads,
-            in_features=dim,
-            qkv_features=dim,
-            out_features=dim,
-            dropout_rate=0.0,
-            decode=False,
-            rngs=rngs,
-        )
-        self.norm_mlp = nnx.LayerNorm(dim, rngs=rngs)
-        hidden_dim = mlp_ratio * dim
-        self.fc1 = nnx.Linear(dim, hidden_dim, rngs=rngs)
-        self.fc2 = nnx.Linear(hidden_dim, dim, rngs=rngs)
-
-    def __call__(self, x: Array, tactile_tokens: Array, condition_mask: Array | None = None) -> Array:
-        self_normalized = self.norm_self(x)
-        x = x + self.self_attention(self_normalized, deterministic=True)
-        q = self.norm_cross_q(x)
-        kv = self.norm_cross_kv(tactile_tokens)
-        attention_mask = None if condition_mask is None else condition_mask[:, None, None, :].astype(bool)
-        x = x + self.cross_attention(q, kv, kv, mask=attention_mask, deterministic=True)
-        mlp_normalized = self.norm_mlp(x)
-        return x + self.fc2(nnx.gelu(self.fc1(mlp_normalized)))
-
-
-class TactileConditionedFlowDecoder(nnx.Module):
-    """v_theta(x_t, t, tactile_seq) with shared GRU + per-block tactile cross-attention."""
-
-    def __init__(self, config: DecoderConfig, *, rngs: nnx.Rngs):
-        self.config = config
-        self.action_in = nnx.Linear(config.action_dim, config.model_dim, rngs=rngs)
-        self.time_mlp = TimeMLP(config.model_dim, rngs=rngs)
-        self.tactile_gru = SharedTactileGRU(
-            config.resnet_embedding_dim,
-            config.gru_hidden_dim,
-            rngs=rngs,
-        )
-        self.tactile_proj = nnx.Linear(config.gru_hidden_dim, config.model_dim, rngs=rngs)
-        if config.tactile_token_identity:
-            self.tactile_identity = nnx.Param(0.02 * jax.random.normal(rngs.params(), (config.num_tactile_tokens, config.model_dim)))
-        if config.state_conditioning:
-            self.state_norm = nnx.LayerNorm(config.state_dim, rngs=rngs)
-            self.state_fc1 = nnx.Linear(config.state_dim, config.model_dim, rngs=rngs)
-            self.state_fc2 = nnx.Linear(config.model_dim, config.model_dim, rngs=rngs)
-        blocks = [
-            ConditionedTransformerBlock(
-                config.model_dim, config.num_heads, config.mlp_ratio, rngs=rngs
-            )
-            for _ in range(config.depth)
-        ]
-        self.blocks = nnx.List(blocks) if hasattr(nnx, "List") else blocks
-        self.out_norm = nnx.LayerNorm(config.model_dim, rngs=rngs)
-        self.action_out = nnx.Linear(config.model_dim, config.action_dim, rngs=rngs)
-        if config.output_mode == "learned_residual_gate":
-            self.baseline_proj = nnx.Linear(
-                config.resnet_embedding_dim, config.model_dim, rngs=rngs
-            )
-            self.gate_out = nnx.Linear(config.model_dim, 1, rngs=rngs)
-
-    def encode_tactile_tokens(self, tactile_seq: Array) -> Array:
-        """``[B, T, N, D] → [B, N, H]`` via shared GRU over each sensor stream."""
-
-        if tactile_seq.ndim != 4:
-            raise ValueError(
-                f"Expected tactile_seq with shape [B, T, N, D], got {tactile_seq.shape}."
-            )
-        batch_size, time_steps, num_streams, embedding_dim = tactile_seq.shape
-        if time_steps != self.config.tactile_window:
-            raise ValueError(
-                f"Expected tactile_window={self.config.tactile_window}, got T={time_steps}."
-            )
-        if num_streams != self.config.num_tactile_tokens:
-            raise ValueError(
-                f"Expected {self.config.num_tactile_tokens} tactile streams, got {num_streams}."
-            )
-        if embedding_dim != self.config.resnet_embedding_dim:
-            raise ValueError(
-                f"Expected resnet_embedding_dim={self.config.resnet_embedding_dim}, "
-                f"got {embedding_dim}."
-            )
-        # [B, T, N, D] -> [B, N, T, D] -> [B * N, T, D]
-        sequences = jnp.transpose(tactile_seq, (0, 2, 1, 3)).reshape(
-            batch_size * num_streams, time_steps, embedding_dim
-        )
-        hidden = self.tactile_gru(sequences)
-        return hidden.reshape(batch_size, num_streams, self.config.gru_hidden_dim)
-
-    def encode_condition(
-        self,
-        tactile_seq: Array,
-        state: Array | None = None,
-        state_keep_mask: Array | None = None,
-    ) -> Array:
-        tactile = self.tactile_proj(self.encode_tactile_tokens(tactile_seq))
-        if self.config.tactile_token_identity:
-            tactile = tactile + self.tactile_identity[...][None, :, :]
-        if not self.config.state_conditioning:
-            return tactile
-        if state is None:
-            raise ValueError("state is required by this state-conditioned decoder.")
-        state = jnp.asarray(state, dtype=jnp.float32)
-        expected = (tactile.shape[0], self.config.state_dim)
-        if state.shape != expected:
-            raise ValueError(f"Expected state shape {expected}, got {state.shape}.")
-        state_token = self.state_fc2(nnx.silu(self.state_fc1(self.state_norm(state))))
-        if state_keep_mask is not None:
-            state_keep_mask = jnp.asarray(state_keep_mask, dtype=state_token.dtype)
-            if state_keep_mask.shape != (tactile.shape[0],):
-                raise ValueError(
-                    f"Expected state_keep_mask shape {(tactile.shape[0],)}, "
-                    f"got {state_keep_mask.shape}."
-                )
-            state_token = state_token * state_keep_mask[:, None]
-        return jnp.concatenate((state_token[:, None, :], tactile), axis=1)
-
-    def __call__(
-        self,
-        x_t: Array,
-        t: Array,
-        tactile_seq: Array,
-        *,
-        state: Array | None = None,
-        state_keep_mask: Array | None = None,
-    ) -> Array:
-        condition = self.encode_condition(tactile_seq, state, state_keep_mask)
-        return self.velocity_from_condition(x_t, t, condition)
-
-    def velocity_from_condition(
-        self,
-        x_t: Array,
-        t: Array,
-        condition: Array,
-        condition_mask: Array | None = None,
-    ) -> Array:
-        """Predict velocity while reusing already encoded tactile/state tokens."""
-        if x_t.ndim != 3:
-            raise ValueError(f"Expected x_t with shape [B, T, A], got {x_t.shape}.")
-        x = self.action_in(x_t)
-        x = x + sequence_position_embedding(x.shape[1], self.config.model_dim)[None, :, :]
-        x = x + self.time_mlp(t)[:, None, :]
-        for block in self.blocks:
-            x = block(x, condition) if condition_mask is None else block(x, condition, condition_mask)
-        return self.action_out(self.out_norm(x))
-
-    def predict_residual_gate(
-        self,
-        vla_action: Array,
-        tactile_seq: Array,
-        episode_baseline: Array,
-        *,
-        state: Array | None = None,
-        state_keep_mask: Array | None = None,
-    ) -> tuple[Array, Array]:
-        """Predict a bounded arm residual and one learned Gate logit per chunk."""
-
-        if self.config.output_mode != "learned_residual_gate":
-            raise ValueError(
-                "predict_residual_gate requires output_mode='learned_residual_gate'"
-            )
-        expected_action = (
-            tactile_seq.shape[0],
-            self.config.action_horizon,
-            self.config.action_dim,
-        )
-        if vla_action.shape != expected_action:
-            raise ValueError(
-                f"Expected VLA action shape {expected_action}, got {vla_action.shape}."
-            )
-        expected_baseline = (
-            tactile_seq.shape[0],
-            self.config.num_tactile_tokens,
-            self.config.resnet_embedding_dim,
-        )
-        if episode_baseline.shape != expected_baseline:
-            raise ValueError(
-                f"Expected episode baseline shape {expected_baseline}, "
-                f"got {episode_baseline.shape}."
-            )
-        condition = self.encode_condition(tactile_seq, state, state_keep_mask)
-        baseline_tokens = self.baseline_proj(episode_baseline)
-        condition = jnp.concatenate((condition, baseline_tokens), axis=1)
-        hidden = self.action_in(vla_action)
-        hidden = hidden + sequence_position_embedding(
-            hidden.shape[1], self.config.model_dim
-        )[None, :, :]
-        for block in self.blocks:
-            hidden = block(hidden, condition)
-        hidden = self.out_norm(hidden)
-        residual = float(self.config.residual_bound) * jnp.tanh(
-            self.action_out(hidden)[..., :9]
-        )
-        gate_logits = self.gate_out(jnp.mean(hidden, axis=1))
-        return residual, gate_logits
-
-
 def learned_residual_gate_labels(
     vla_action: Array,
     gt_action: Array,
@@ -375,12 +57,12 @@ def learned_residual_gate_labels(
     oracle_safe_mse_threshold: float,
     oracle_repair_mse_threshold: float,
 ) -> tuple[Array, Array, Array]:
-    """Return binary Gate labels, supervised mask, and arm9 chunk error."""
+    """Return binary Gate labels, supervised mask, and selected-coordinate chunk error."""
 
     if vla_action.ndim != 3 or vla_action.shape != gt_action.shape:
         raise ValueError("VLA and GT actions must have matching [B, T, A] shapes")
-    if vla_action.shape[-1] != 10:
-        raise ValueError("learned residual Gate labels require 10D actions")
+    if vla_action.shape[-1] not in (9, 10, 18, 20):
+        raise ValueError("learned residual Gate labels require compact actions")
     safe_threshold = float(oracle_safe_mse_threshold)
     repair_threshold = float(oracle_repair_mse_threshold)
     if not 0.0 <= safe_threshold < repair_threshold:
@@ -389,56 +71,12 @@ def learned_residual_gate_labels(
             f"{safe_threshold}, {repair_threshold}"
         )
     error = jnp.mean(
-        jnp.square(vla_action[..., :9] - gt_action[..., :9]), axis=(1, 2)
+        jnp.square(vla_action - gt_action), axis=(1, 2)
     )
     safe = error <= safe_threshold
     repair = error >= repair_threshold
     labels = repair.astype(error.dtype)
     return labels, safe | repair, error
-
-
-def apply_learned_residual_gate(
-    vla_action: Array,
-    residual: Array,
-    gate_logits: Array,
-) -> Array:
-    """Apply a chunk Gate to arm9 and preserve the frozen VLA gripper."""
-
-    if vla_action.ndim != 3 or vla_action.shape[-1] != 10:
-        raise ValueError("learned residual Gate inference requires VLA actions [B, T, 10]")
-    expected_residual = vla_action.shape[:-1] + (9,)
-    if residual.shape != expected_residual:
-        raise ValueError(
-            f"Expected residual shape {expected_residual}, got {residual.shape}."
-        )
-    expected_gate = (vla_action.shape[0], 1)
-    if gate_logits.shape != expected_gate:
-        raise ValueError(
-            f"Expected chunk gate logits shape {expected_gate}, got {gate_logits.shape}."
-        )
-    gate = jax.nn.sigmoid(gate_logits)[:, None, :]
-    arm = vla_action[..., :9] + gate * residual
-    return jnp.concatenate((arm, vla_action[..., 9:10]), axis=-1)
-
-
-def infer_learned_residual_gate(
-    model: "TactileConditionedFlowDecoder",
-    vla_action: Array,
-    tactile_seq: Array,
-    episode_baseline: Array,
-    *,
-    state: Array | None = None,
-) -> tuple[Array, Array, Array]:
-    """Predict and apply a gated arm residual while preserving VLA gripper output."""
-
-    residual, gate_logits = model.predict_residual_gate(
-        vla_action,
-        tactile_seq,
-        episode_baseline,
-        state=state,
-    )
-    executed = apply_learned_residual_gate(vla_action, residual, gate_logits)
-    return executed, residual, gate_logits
 
 
 def decode_learned_residual_actions(
@@ -470,7 +108,7 @@ def learned_residual_gate_loss_components_per_sample(
     oracle_safe_mse_threshold: float,
     oracle_repair_mse_threshold: float,
 ) -> dict[str, Array]:
-    """Return unweighted v3 losses, leaving weighting to the training loop."""
+    """Return unweighted residual losses, leaving weighting to the training loop."""
 
     labels, gate_mask, _ = learned_residual_gate_labels(
         vla_action,
@@ -478,14 +116,14 @@ def learned_residual_gate_loss_components_per_sample(
         oracle_safe_mse_threshold=oracle_safe_mse_threshold,
         oracle_repair_mse_threshold=oracle_repair_mse_threshold,
     )
-    expected_residual = vla_action.shape[:-1] + (9,)
+    expected_residual = vla_action.shape
     if residual.shape != expected_residual:
         raise ValueError(
             f"Expected residual shape {expected_residual}, got {residual.shape}."
         )
     if gate_logits.shape != (vla_action.shape[0], 1):
         raise ValueError("gate_logits must have shape [B, 1]")
-    target_residual = gt_action[..., :9] - vla_action[..., :9]
+    target_residual = gt_action - vla_action
     residual_error = residual - target_residual
     absolute_residual_error = jnp.abs(residual_error)
     residual_huber = jnp.where(
@@ -523,10 +161,10 @@ def learned_residual_gate_loss_components_per_sample(
     )
     executed = apply_learned_residual_gate(vla_action, residual, gate_logits)
     executed_gt_mse = jnp.mean(
-        jnp.square(executed[..., :9] - gt_action[..., :9]), axis=(1, 2)
+        jnp.square(executed - gt_action), axis=(1, 2)
     )
     executed_vla_mse = jnp.mean(
-        jnp.square(executed[..., :9] - vla_action[..., :9]), axis=(1, 2)
+        jnp.square(executed - vla_action), axis=(1, 2)
     )
     return {
         "gate_classification": gate_loss,
@@ -1183,6 +821,41 @@ def gated_loss_components_per_sample(
     return components
 
 
+def mixed_endpoint_mse(effective: Array, mse_gt: Array, mse_vla: Array) -> Array:
+    """每腕按门控加权端点误差，返回每条样本的平均值。"""
+    return jnp.mean(effective * mse_gt + (1.0 - effective) * mse_vla, axis=1)
+
+
+def wrist_constraints(
+    mse_gt: Array, mse_vla: Array, baseline: Array, gate_weights: Array,
+    source_indices: Array | None, *,
+    low_gate_threshold: float, high_gate_threshold: float,
+    low_gate_safety_weight: float, low_gate_safety_margin: float,
+    rank_weight: float, rank_margin: float, repair_weight: float, repair_margin: float,
+) -> tuple[Array, Array, Array]:
+    """TR-04 与共享模型使用的最近端点约束，输入为 [B, 腕数]。"""
+    raw = jnp.clip(jax.lax.stop_gradient(gate_weights), 0.0, 1.0)
+    low = (1.0 - raw) * (raw <= low_gate_threshold)
+    high = raw * (raw >= high_gate_threshold)
+
+    def reduce(penalty, strength):
+        def wrist(i):
+            if source_indices is None:
+                return _bimanual_active_group_normalized_per_sample(penalty[:, i], strength[:, i])
+            return _bimanual_source_group_normalized_per_sample(penalty[:, i], strength[:, i], source_indices)
+
+        left, active = wrist(0)
+        if penalty.shape[1] == 1:
+            return left
+        return _average_active_wrist_terms(left, active, *wrist(1))
+
+    return (
+        low_gate_safety_weight * reduce(jax.nn.relu(jnp.minimum(mse_gt, mse_vla) - low_gate_safety_margin), low),
+        rank_weight * reduce(jax.nn.relu(mse_gt - mse_vla + rank_margin), high),
+        repair_weight * reduce(jax.nn.relu(mse_gt - baseline + repair_margin), high),
+    )
+
+
 def bimanual_loss_components_per_sample(
     model: TactileConditionedFlowDecoder,
     x_base: Array,
@@ -1268,74 +941,15 @@ def bimanual_loss_components_per_sample(
         )
         mse_gt = bimanual_mse_per_sample(decoded, gt_action)
         mse_vla = bimanual_mse_per_sample(decoded, predicted_action)
-        raw_gates = jnp.clip(jax.lax.stop_gradient(gate_weights), 0.0, 1.0)
-
-        def normalize_wrist(
-            penalty: Array, strength: Array
-        ) -> tuple[Array, Array]:
-            if source_indices is None:
-                return _bimanual_active_group_normalized_per_sample(
-                    penalty, strength
-                )
-            return _bimanual_source_group_normalized_per_sample(
-                penalty, strength, source_indices
-            )
-
-        if aux_decode_weight != 0.0:
-            decode_term = float(aux_decode_weight) * jnp.mean(
-                effective * mse_gt + (1.0 - effective) * mse_vla,
-                axis=1,
-            )
-
-        low_strength = (1.0 - raw_gates) * (
-            raw_gates <= float(low_gate_threshold)
+        decode_term = float(aux_decode_weight) * mixed_endpoint_mse(effective, mse_gt, mse_vla)
+        low_safety_term, rank_term, repair_term = wrist_constraints(
+            mse_gt, mse_vla, bimanual_mse_per_sample(predicted_action, gt_action),
+            gate_weights, source_indices,
+            low_gate_threshold=low_gate_threshold, high_gate_threshold=high_gate_threshold,
+            low_gate_safety_weight=low_gate_safety_weight, low_gate_safety_margin=low_gate_safety_margin,
+            rank_weight=rank_weight, rank_margin=rank_margin,
+            repair_weight=repair_weight, repair_margin=repair_margin,
         )
-        high_strength = raw_gates * (raw_gates >= float(high_gate_threshold))
-
-        if low_gate_safety_weight != 0.0:
-            low_penalty = jax.nn.relu(
-                jnp.minimum(mse_gt, mse_vla) - float(low_gate_safety_margin)
-            )
-            left_term, left_active = normalize_wrist(
-                low_penalty[:, 0], low_strength[:, 0]
-            )
-            right_term, right_active = normalize_wrist(
-                low_penalty[:, 1], low_strength[:, 1]
-            )
-            low_safety_term = float(
-                low_gate_safety_weight
-            ) * _average_active_wrist_terms(
-                left_term, left_active, right_term, right_active
-            )
-
-        if rank_weight != 0.0:
-            rank_penalty = jax.nn.relu(
-                mse_gt - mse_vla + float(rank_margin)
-            )
-            left_term, left_active = normalize_wrist(
-                rank_penalty[:, 0], high_strength[:, 0]
-            )
-            right_term, right_active = normalize_wrist(
-                rank_penalty[:, 1], high_strength[:, 1]
-            )
-            rank_term = float(rank_weight) * _average_active_wrist_terms(
-                left_term, left_active, right_term, right_active
-            )
-
-        if repair_weight != 0.0:
-            baseline = bimanual_mse_per_sample(predicted_action, gt_action)
-            repair_penalty = jax.nn.relu(
-                mse_gt - baseline + float(repair_margin)
-            )
-            left_term, left_active = normalize_wrist(
-                repair_penalty[:, 0], high_strength[:, 0]
-            )
-            right_term, right_active = normalize_wrist(
-                repair_penalty[:, 1], high_strength[:, 1]
-            )
-            repair_term = float(repair_weight) * _average_active_wrist_terms(
-                left_term, left_active, right_term, right_active
-            )
 
     return {
         "gt_fm": zeros,

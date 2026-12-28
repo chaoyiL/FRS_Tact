@@ -17,10 +17,10 @@ for variant in full no_decode gt_endpoint external; do
     [[ -f "${EXPERIMENT_ROOT}/configs/${variant}.yaml" ]]
 done
 
-FRS_FOREGROUND=1 bash "${SCRIPT_DIR}/start_frs_pi05_train.sh" \
+FRS_FOREGROUND=1 bash "${SCRIPT_DIR}/start_frs_pi05_train.sh" --ablation \
     "${EXPERIMENT_ROOT}/configs/full.yaml"
 for variant in no_decode gt_endpoint; do
-    "${TRAIN_PYTHON}" -m train.pi05_frs.tools.train_frs \
+    "${TRAIN_PYTHON}" -m train.pi05_frs.tools.train_frs --ablation \
         --config "${EXPERIMENT_ROOT}/configs/${variant}.yaml" \
         2>&1 | tee -a "${EXPERIMENT_ROOT}/logs/${variant}.log"
 done

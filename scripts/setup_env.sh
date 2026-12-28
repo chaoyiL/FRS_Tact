@@ -976,8 +976,8 @@ print_summary() {
     echo "  bash ${PROJECT_ROOT}/deploy/pi05/scripts/start_pi05_frs.sh"
     echo "一键启动纯视觉 Pi0.5 训练："
     echo "  bash ${PROJECT_ROOT}/train/pi05/scripts/start_pi05_train.sh"
-    echo "一键启动右手单臂 Pi0.5 FRS 训练："
-    echo "  bash ${PROJECT_ROOT}/train/pi05_frs/scripts/start_frs_pi05_right_train.sh"
+    echo "一键启动 Pi0.5 TacFRS 训练："
+    echo "  bash ${PROJECT_ROOT}/train/pi05_frs/scripts/start_frs_pi05_train.sh"
 }
 
 main() {

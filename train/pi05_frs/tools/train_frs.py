@@ -21,6 +21,8 @@ from packaging.markers import default_environment
 from packaging.requirements import Requirement
 import yaml
 
+from utils.tacfrs import ABLATIONS, TRSpec
+
 from train.pi05_frs.utils.path_safety import validate_fresh_output_root
 from train.pi05_frs.utils.path_safety import validate_implicit_resume_root
 from train.pi05_frs.utils.path_safety import validate_output_roots
@@ -33,7 +35,7 @@ from train.pi05_frs.utils.objective_schema import LEARNED_RESIDUAL_GATED_LOSS_MO
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = TRAIN_ROOT.parent.parent
-DEFAULT_CONFIG = TRAIN_ROOT / "configs" / "train_pi05_frs_bimanual_gated.yaml"
+DEFAULT_CONFIG = REPO_ROOT / "configs" / "tacfrs.yaml"
 train_decoder: Any = None
 
 LEROBOT_V3_DEFAULT_FEATURES = {
@@ -45,6 +47,7 @@ LEROBOT_V3_DEFAULT_FEATURES = {
 }
 
 ROOT_KEYS = {
+    "tr_version", "num_arms", "output_dim_per_arm",
     "checkpoint",
     "allow_download",
     "datasets",
@@ -126,6 +129,7 @@ STATE_ACTION_PROFILES = {
 }
 NORM_STATS_KEYS = {"dir", "asset_id", "use_quantile_norm"}
 TRAINING_KEYS = {
+    "sampled_step_weight",
     "output",
     "tactile_window_divisor",
     "history_stride",
@@ -190,6 +194,17 @@ def load_config(path: Path) -> dict[str, Any]:
         value = yaml.safe_load(file)
     if not isinstance(value, dict):
         raise ValueError(f"config root must be a mapping: {path}")
+    if "train" in value or "deploy" in value:
+        _reject_unknown_keys(value, {"train", "deploy"}, prefix="config")
+        value = dict(_mapping(value.get("train"), "train"))
+        spec = TRSpec.from_config(value, allow_ablation=True)
+        model = spec.model_config(_mapping(value.get("model"), "model"))
+        model.setdefault("tactile_keys", list(spec.tactile_keys))
+        model.setdefault("tactile_num_tokens", 2 * spec.num_arms)
+        value["model"] = model
+        value["norm_stats"] = {"use_quantile_norm": True, **_mapping(value.get("norm_stats"), "norm_stats")}
+    elif "tr_version" in value:
+        raise ValueError("单任务 TacFRS 参数必须放在 train 段")
     return value
 
 
@@ -915,7 +930,26 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
     ):
         _reject_unknown_keys(section, allowed, prefix=prefix)
 
-    loss_mode = training.get("loss_mode", "gated")
+    spec = None
+    if any(key in config for key in ("tr_version", "num_arms", "output_dim_per_arm")):
+        spec = TRSpec.from_config(config, allow_ablation=True)
+        legacy_keys = {
+            "loss_mode", "loss_action_dim", "supervision_mode", "gate_lambda",
+            "composite_fm_target", "composite_decode_target", "low_gate_regression_margin",
+            "write_plots",
+        }
+        conflicts = sorted(k for k in training if k in legacy_keys or k.startswith("best_"))
+        if conflicts:
+            raise ValueError(f"新版 TacFRS 不接受旧训练参数 {conflicts}")
+        if model.get("state_action_profile") != spec.profile or model.get("state_conditioning") is not True:
+            raise ValueError("num_arms 与 model.state_action_profile 必须一致，且需开启 state_conditioning")
+        if model.get("tactile_keys") != list(spec.tactile_keys):
+            raise ValueError("触觉通道顺序与 num_arms 不匹配，源字段差异请用 rename_map")
+        if not spec.aligned and "sampled_step_weight" in training:
+            raise ValueError("sampled_step_weight 仅适用于 TR-07")
+        if spec.aligned and not 0 < _number(training, "sampled_step_weight", prefix="frs_training.", default=0.5) < 1:
+            raise ValueError("TR-07 的 sampled_step_weight 必须在 (0, 1) 内")
+    loss_mode = training.get("loss_mode", "gt")
     from train.pi05_frs.utils.objective_schema import validate_uniform_objective
     validate_uniform_objective(
         training.get("loss_action_dim"), training.get("supervision_mode"),
@@ -1119,7 +1153,7 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
         ("action_horizon", 50),
         )
     }
-    if loss_mode == BIMANUAL_LOSS_MODE:
+    if loss_mode == BIMANUAL_LOSS_MODE or (spec is not None and spec.num_arms == 2):
         validate_bimanual_action_dim(
             model_integers["action_dim"], field_name="config.model.action_dim"
         )
@@ -1415,8 +1449,25 @@ def _positive_int(config: Mapping[str, Any], key: str, default: int) -> int:
     return _integer(config, key, prefix="frs_training.", default=default)
 
 
-def train_from_config(config: Mapping[str, Any]) -> None:
-    validate_config(config, check_paths=True)
+def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, evaluate: bool = False) -> None:
+    """仅显式消融入口可使用历史单臂配方或 TR-01/02。"""
+    if "tr_version" not in config:
+        if not ablation or config["frs_training"].get("loss_mode") != COMPOSITE_GATED_LOSS_MODE or evaluate:
+            raise ValueError("主链路需使用 configs/tacfrs.yaml 的 train 段")
+        validate_config(config, check_paths=True)
+        _train_historical_ablation(config)
+        return
+
+    spec = TRSpec.from_config(config, allow_ablation=ablation)
+    if ablation != (spec.tr_version in ABLATIONS):
+        raise ValueError("--ablation 仅供 TR-01、TR-02 和历史消融实验使用")
+    validate_config(config, check_paths=not evaluate)
+    from train.pi05_frs.training import train_or_evaluate
+
+    train_or_evaluate(config, spec, evaluate=evaluate)
+
+
+def _train_historical_ablation(config: Mapping[str, Any]) -> None:
     # Keep the validation-only path free of JAX/model imports.
     decoder = train_decoder
     if decoder is None:
@@ -1541,10 +1592,24 @@ def train_from_config(config: Mapping[str, Any]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--check", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--check-schema", action="store_true", help="仅校验训练配置，无需 GPU 或数据")
+    mode.add_argument("--evaluate", action="store_true", help="读取 output/best 并离线评估")
+    parser.add_argument("--ablation", action="store_true", help="使用 TR-01/02 或历史单臂消融")
     parser.add_argument("--print-output", action="store_true")
     args = parser.parse_args()
     config = load_config(args.config)
+    if "tr_version" in config:
+        spec = TRSpec.from_config(config, allow_ablation=args.ablation)
+        if args.ablation != (spec.tr_version in ABLATIONS):
+            parser.error("--ablation 仅用于消融版本")
+    elif not args.ablation or config.get("frs_training", {}).get("loss_mode") != COMPOSITE_GATED_LOSS_MODE:
+        parser.error("请使用包含 train 段的 configs/tacfrs.yaml，历史消融需显式启用 --ablation")
+    if args.check_schema:
+        validate_config(config, check_paths=False)
+        print(f"训练配置校验通过 {args.config}")
+        return
     if args.check:
         preflight_environment()
         validate_config(config, check_paths=True)
@@ -1555,7 +1620,7 @@ def main() -> None:
         return
     if args.print_output:
         parser.error("--print-output requires --check")
-    train_from_config(config)
+    train_from_config(config, ablation=args.ablation, evaluate=args.evaluate)
 
 
 if __name__ == "__main__":

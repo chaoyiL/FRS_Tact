@@ -10,12 +10,6 @@ from numbers import Real
 from typing import Any
 
 
-_SINGLE_RIGHT_TACTILE_KEYS = (
-    "observation.images.tactile_left_1",
-    "observation.images.tactile_right_1",
-)
-
-
 @dataclass(frozen=True)
 class GripperHysteresisConfig:
     left_close_threshold: float
@@ -149,9 +143,24 @@ def parse_gripper_hysteresis_config(
 
 def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     """Validate the FRS profile without importing JAX or training modules."""
+    from utils.tacfrs import TRSpec
+
     raw = _mapping(config.get("frs"), "frs")
+    spec = TRSpec.from_config(config)
     task = parse_task_switch(config)
     model = _mapping(config.get("model"), "model")
+    if model.get("state_action_profile") != spec.profile:
+        raise ValueError(f"num_arms={spec.num_arms} requires model.state_action_profile={spec.profile!r}")
+    if _integer(model.get("state_dim"), "model.state_dim") != spec.state_dim:
+        raise ValueError(f"model.state_dim must be {spec.state_dim} for num_arms={spec.num_arms}")
+    if _integer(model.get("robot_action_dim"), "model.robot_action_dim") != 10 * spec.num_arms:
+        raise ValueError("model.robot_action_dim must be 10 times num_arms")
+    valid_action_dims = (10,) if spec.num_arms == 1 else (20, 32)
+    if _integer(model.get("action_dim"), "model.action_dim") not in valid_action_dims:
+        raise ValueError(f"model.action_dim must be one of {valid_action_dims} for num_arms={spec.num_arms}")
+    bypass = _boolean(raw.get("hard_low_gate_bypass", False), "frs.hard_low_gate_bypass")
+    if bypass and (spec.num_arms != 1 or spec.residual):
+        raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or TR-07")
     if model.get("state_action_profile", "dual-arm-20x20") == "single-right-arm-7x10" and task != 0:
         raise ValueError("single-right-arm FRS deployment requires task=0")
     parse_task1_motion_gain_config(config)
@@ -175,13 +184,11 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     missing = [key for key in required if key not in raw]
     if missing:
         raise ValueError(f"missing FRS config values: {missing}")
-    if model.get("state_action_profile", "dual-arm-20x20") == "single-right-arm-7x10":
-        tactile_keys = tuple(str(key) for key in raw["tactile_keys"])
-        if tactile_keys != _SINGLE_RIGHT_TACTILE_KEYS:
-            raise ValueError(
-                "single-right-arm FRS requires observation.images.tactile_left_1 "
-                "and observation.images.tactile_right_1 in that order"
-            )
+    tactile_keys = raw["tactile_keys"]
+    if not isinstance(tactile_keys, (list, tuple)):
+        raise ValueError("frs.tactile_keys must be a list")
+    if tuple(tactile_keys) != spec.tactile_keys:
+        raise ValueError(f"frs.tactile_keys must be {spec.tactile_keys!r} in this order")
     observation = _mapping(config.get("observation"), "observation")
     if observation.get("data_type") != "vitac":
         raise ValueError("FRS deployment requires observation.data_type='vitac'")
