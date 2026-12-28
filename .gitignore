@@ -101,6 +101,7 @@ logs/
 
 # ML / experiment artifacts
 /checkpoints/
+/deployment_local/
 eval_outputs/
 .cache/
 wandb/

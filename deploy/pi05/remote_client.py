@@ -13,8 +13,6 @@ from typing import Any
 import jax
 import numpy as np
 
-from utils.tacfrs import TRSpec
-
 from .bridge_client import RobotBridgeClient
 from .deployment import (
     SINGLE_RIGHT_ARM_PROFILE,
@@ -38,6 +36,7 @@ from .frs_config import (
     parse_task1_motion_gain_config,
     parse_task_switch,
 )
+from .frs_spec import deployment_spec
 from .policy import Pi05RemotePolicy
 from .right_arm_adapter import expand_right_action, project_right_observation
 
@@ -248,7 +247,7 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
     print(f"[startup] pi0.5 model loaded in {time.perf_counter() - load_started:.1f}s")
     frs = FRSRuntime(
         section(config, "frs"),
-        spec=TRSpec.from_config(config),
+        spec=deployment_spec(config),
         config_path=config_path,
         policy=policy,
         source_sample_steps=sample_steps,
@@ -256,6 +255,12 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
         task=parse_task_switch(config),
         task1_motion_gain=parse_task1_motion_gain_config(config),
     )
+    if frs.shared_source_name is not None:
+        print(
+            f"[startup] FRS shared source={frs.shared_source_name} "
+            f"native_action={policy_config.action_dim} shared_action={frs.model.config.action_dim} "
+            f"active_wrists={list(frs.active_wrists)}"
+        )
     image_keys = tuple(dict.fromkeys((*policy.robot_image_keys, *frs.tactile_keys)))
     bridge: RobotBridgeClient | None = None
     saver: ObservationSaver | None = None

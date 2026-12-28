@@ -1,0 +1,354 @@
+{
+  "repository": "wjstx/VLA-Touch-FRS-Tact",
+  "revision": "0e3547c20ce81eaf31cbe9de4823ec4ea014988c",
+  "mirror": "https://hf-mirror.com",
+  "upstream_vla_touch_revision": "c9f970366387fc23f1d64a48a7827d3263410d89",
+  "upstream_rdt_revision": "cd79363a1387e8f81c7724d070ef7e45fd23150f",
+  "files": [
+    {
+      "path": "source/deploy_deco/bridge_client.py",
+      "bytes": 7491,
+      "sha256": "b9d2fcb16fb3a404d12a9468c1f3cada7af23a11af2c5dbdad96c51a7b225f8f"
+    },
+    {
+      "path": "source/deploy_deco/config.py",
+      "bytes": 8861,
+      "sha256": "3b3599a9093fc4ac2b981099d232712a8e5637ada6a0bc4bdabdc1ef166fe2a1"
+    },
+    {
+      "path": "source/deploy_deco/right_arm_adapter.py",
+      "bytes": 1508,
+      "sha256": "410a07ceee5c6417a39a8ffd545c9f03e0186edd870a318a4846a8a32047bcc7"
+    },
+    {
+      "path": "source/deploy_vla_touch/README.md",
+      "bytes": 3386,
+      "sha256": "57f010405ab9e0b2dd52b63c37b7e204c4180d85ffa78708deb3671029878d36"
+    },
+    {
+      "path": "source/deploy_vla_touch/__init__.py",
+      "bytes": 42,
+      "sha256": "c03eb85de9ec6a66e9101f1e15e4c6db6bc3db1c21788700fe817c34b8d33e81"
+    },
+    {
+      "path": "source/deploy_vla_touch/configs/deploy_insert.yaml",
+      "bytes": 1324,
+      "sha256": "b345e23bad06fb7402e74d1fffe8d39ede4f7e40b900ec336611c7fbb6301ea3"
+    },
+    {
+      "path": "source/deploy_vla_touch/octopi.py",
+      "bytes": 3453,
+      "sha256": "fe5259e9012cadac6369bb251ec11c08bf5c3749ae731069470091316d01e2da"
+    },
+    {
+      "path": "source/deploy_vla_touch/planner.py",
+      "bytes": 6171,
+      "sha256": "dc2b9574e736f9a130f9542eae2ee1f542fb931ed624ea633b4fb03bb02c7695"
+    },
+    {
+      "path": "source/deploy_vla_touch/policy.py",
+      "bytes": 5611,
+      "sha256": "24179c64648e84aecd100c91e10619cfcb43b4338999699d54601493cfa1384a"
+    },
+    {
+      "path": "source/deploy_vla_touch/remote_client.py",
+      "bytes": 6094,
+      "sha256": "d37a73117ae47c2b7ce936665c94627d0037eeb3d3c3a708d469a97326feeb94"
+    },
+    {
+      "path": "source/deploy_vla_touch/scripts/start_insert.sh",
+      "bytes": 253,
+      "sha256": "818ee8dff5d971f0a5b4833314fe417c5b7fa59c42a915a071ebe68ad1842e5d"
+    },
+    {
+      "path": "source/train_vla_touch/README.md",
+      "bytes": 15601,
+      "sha256": "b2d3e37f7932067bc1196b9ea578a515756f5417678280294aee39fc18809612"
+    },
+    {
+      "path": "source/train_vla_touch/SOURCE_REVISION",
+      "bytes": 983,
+      "sha256": "7b1ce4bd1c701088f15bd4f1db9e714c938fb0d9785e91fb56a99b6b523c65ce"
+    },
+    {
+      "path": "source/train_vla_touch/__init__.py",
+      "bytes": 42,
+      "sha256": "c03eb85de9ec6a66e9101f1e15e4c6db6bc3db1c21788700fe817c34b8d33e81"
+    },
+    {
+      "path": "source/train_vla_touch/audit.py",
+      "bytes": 4741,
+      "sha256": "68fcae61cf8e8760450e7e0061014d82c65cd0207abb20b5c0b7035e1737cc00"
+    },
+    {
+      "path": "source/train_vla_touch/base_policy.py",
+      "bytes": 3438,
+      "sha256": "263ec9cf5e03876a031b27cec082952f5e2f61dfdde8be2525eca69f7d20be46"
+    },
+    {
+      "path": "source/train_vla_touch/config.py",
+      "bytes": 2456,
+      "sha256": "c16dc0e7f20ae6f6de1ed6a496bc26920c090fa5e65c6db46204e770ecfc62bb"
+    },
+    {
+      "path": "source/train_vla_touch/configs/train_insert.yaml",
+      "bytes": 1662,
+      "sha256": "0afd172f8f00f5c9d83aca35c0abf7e50489f5cd8071767d3a929ddb4832172a"
+    },
+    {
+      "path": "source/train_vla_touch/data.py",
+      "bytes": 10749,
+      "sha256": "ffcc78f1ffeeaf078af413a2dcb2e0b270efa676153217177f992902a2d30abc"
+    },
+    {
+      "path": "source/train_vla_touch/evaluate.py",
+      "bytes": 3120,
+      "sha256": "07beb53fbb09a79db58fb40438876580614bb937ce0616cedfd364a2d0b0e896"
+    },
+    {
+      "path": "source/train_vla_touch/features.py",
+      "bytes": 5762,
+      "sha256": "1e59bdbf85b9455a591561438b59765967b757f8db83979404fd954f17524a8e"
+    },
+    {
+      "path": "source/train_vla_touch/model.py",
+      "bytes": 4982,
+      "sha256": "4e9084d7e1ba9a8ca92ecfc01f41d5b461e4c0dfe42e03c58396dc543acac7ac"
+    },
+    {
+      "path": "source/train_vla_touch/preflight.py",
+      "bytes": 6920,
+      "sha256": "16bcfe838113d9fb55af3cb48c2b918e8ea0050c1136bb08231e453a797be1d1"
+    },
+    {
+      "path": "source/train_vla_touch/prepare.py",
+      "bytes": 6749,
+      "sha256": "0687b4478fdde20e7f046114b07f732fc259c328e294f2e682d1f497738beca1"
+    },
+    {
+      "path": "source/train_vla_touch/rdt.py",
+      "bytes": 9646,
+      "sha256": "c7747f6aea6c64d46eb382161169f63e6815c21820dc1b57fb3656a7343893d3"
+    },
+    {
+      "path": "source/train_vla_touch/requirements.txt",
+      "bytes": 835,
+      "sha256": "eefa075c9d57fdf787633c00eeb6f88230f8c7c84e4b5ef00e613232e6e1f656"
+    },
+    {
+      "path": "source/train_vla_touch/scripts/prepare_insert.sh",
+      "bytes": 244,
+      "sha256": "35bcc4f8c91a4969f707c2f52b4aaaa1fe4d5d63be9f1c86b9c571a91f8f2940"
+    },
+    {
+      "path": "source/train_vla_touch/scripts/setup_env.sh",
+      "bytes": 390,
+      "sha256": "44d17e780295aac852b4ad2e9f7d6a3ffb8238a735825442aec991c744ce9bbf"
+    },
+    {
+      "path": "source/train_vla_touch/scripts/setup_rdt_source.sh",
+      "bytes": 645,
+      "sha256": "a1acec4412a92ccd5dbfdd9d32307d36eba8422ea3f9a579eef6739787f3a2f9"
+    },
+    {
+      "path": "source/train_vla_touch/scripts/train_insert.sh",
+      "bytes": 199,
+      "sha256": "ab607520214ddb3fc502bf2716c8561ae6146fe3c2865bbc34855344a235a0da"
+    },
+    {
+      "path": "source/train_vla_touch/scripts/train_rdt_insert.sh",
+      "bytes": 203,
+      "sha256": "5b83fe60240ce117ab053bb71d2c671f13dac2d8c558b82228ac802a5e62f27a"
+    },
+    {
+      "path": "source/train_vla_touch/smoke.py",
+      "bytes": 7569,
+      "sha256": "f8dc16de27d59576744914d385502c2f760f5faa49800c5c83c8a357a3aa69c1"
+    },
+    {
+      "path": "source/train_vla_touch/tasks.py",
+      "bytes": 14835,
+      "sha256": "133ed01d8a778b3c0980e14609b3c3feac4c675679d18ecead7d974d05b271ce"
+    },
+    {
+      "path": "source/train_vla_touch/tests/test_pipeline.py",
+      "bytes": 22280,
+      "sha256": "ce4dac7bad5c555bf99a5d38791b3277a3b87bca7ebb08b20be45ddc05037c20"
+    },
+    {
+      "path": "source/train_vla_touch/tests/test_tasks.py",
+      "bytes": 2925,
+      "sha256": "e73eb3d37ed8cce080ea409ce963d7667d85713fa6f02ac108cc4b9b70d66d52"
+    },
+    {
+      "path": "source/train_vla_touch/train.py",
+      "bytes": 10169,
+      "sha256": "77dd07382a32d044e0629047fe9f7a51524a5f9943376e7159971a4b67019bf2"
+    },
+    {
+      "path": "source/train_vla_touch/train_rdt.py",
+      "bytes": 14828,
+      "sha256": "e3f70cf890732781d9319cd06e2abb7b1b77b82d112d11de32bb3e5a1600a39b"
+    },
+    {
+      "path": "source/train_vla_touch/vendor/LICENSE.VLA-Touch",
+      "bytes": 1066,
+      "sha256": "3057caf333e71228eff8a3c0014cf9e95a608bbff302a340f4f73faf3efdc8d5"
+    },
+    {
+      "path": "source/train_vla_touch/vendor/__init__.py",
+      "bytes": 42,
+      "sha256": "c03eb85de9ec6a66e9101f1e15e4c6db6bc3db1c21788700fe817c34b8d33e81"
+    },
+    {
+      "path": "source/train_vla_touch/vendor/unet.py",
+      "bytes": 8263,
+      "sha256": "94d71c48777a8dcf38cb9a827a0e396e84df3b9597d16244ee335f48daecdc1c"
+    },
+    {
+      "path": "source/upstream_rdt/LICENSE",
+      "bytes": 1068,
+      "sha256": "adbc4af1037769cef45a39dd2e2e012c66e171409517319ec91d5f3e4d0dff98"
+    },
+    {
+      "path": "source/upstream_rdt/configs/base.yaml",
+      "bytes": 2144,
+      "sha256": "200a85ed01e2c763e56d9150b027cc01bca5aeea49e071d0110400b2d9a4c663"
+    },
+    {
+      "path": "source/upstream_rdt/configs/state_vec.py",
+      "bytes": 3577,
+      "sha256": "6f8816b75ac6d80e405b0696c5aec6409715bab484c3f22bf7a599323dabd551"
+    },
+    {
+      "path": "source/upstream_rdt/models/ema_model.py",
+      "bytes": 3374,
+      "sha256": "71b4fad018ece7b8fa8080bedeaa7d4adbe3e353c6f9474f15ae954e1d1b2284"
+    },
+    {
+      "path": "source/upstream_rdt/models/hub_mixin.py",
+      "bytes": 3117,
+      "sha256": "609a9e0782177f8d10c15aef0fd8fcd0afef93b1c80cd68803f50c20852a9581"
+    },
+    {
+      "path": "source/upstream_rdt/models/multimodal_encoder/clip_encoder.py",
+      "bytes": 5774,
+      "sha256": "83a0cf82ffd0f600a8463a8f65d8d2f3f6ba5dbdaae5c503083b2d0f6b1f8350"
+    },
+    {
+      "path": "source/upstream_rdt/models/multimodal_encoder/dinov2_encoder.py",
+      "bytes": 2971,
+      "sha256": "99ef0292a1a8e941b0c50fcdf38592e5f8b29f86a165b171d7672ec94f61ca7e"
+    },
+    {
+      "path": "source/upstream_rdt/models/multimodal_encoder/siglip_encoder.py",
+      "bytes": 2924,
+      "sha256": "cdeb1b694712de3d5c355c2b72c6576bdaeb64f4177ec1903fcc5b4717244c9c"
+    },
+    {
+      "path": "source/upstream_rdt/models/multimodal_encoder/t5_encoder.py",
+      "bytes": 3910,
+      "sha256": "d6fe4a6c68ed4978e4bb5f7a57bb2ea1441153135bae5db76dcbeca66ae7fa3e"
+    },
+    {
+      "path": "source/upstream_rdt/models/rdt/blocks.py",
+      "bytes": 11985,
+      "sha256": "edabf27ecf6f7779ff5fb583d7cee4de3b7b234e3411d61ee8a397ec0b6c3142"
+    },
+    {
+      "path": "source/upstream_rdt/models/rdt/model.py",
+      "bytes": 6753,
+      "sha256": "85ca164af0cf97678fe2a6f2e771b4c743ed41dfdf7c24b7b6bf747f14d23ad3"
+    },
+    {
+      "path": "source/upstream_rdt/models/rdt_runner.py",
+      "bytes": 10942,
+      "sha256": "b7d1aacec1a59df2de8b5bfbecf96e409abc18ca2db7442ae2d44fe5b647d953"
+    },
+    {
+      "path": "source/upstream_rdt/requirements.txt",
+      "bytes": 192,
+      "sha256": "40b16f48ad558433e72bdb7f3b6ea482d52961fd497fba58675850eb7cf8db77"
+    },
+    {
+      "path": "source/upstream_vla_touch/LICENSE",
+      "bytes": 1066,
+      "sha256": "3057caf333e71228eff8a3c0014cf9e95a608bbff302a340f4f73faf3efdc8d5"
+    },
+    {
+      "path": "source/upstream_vla_touch/VLA/residual_controller/bridge/bridge_model.py",
+      "bytes": 18330,
+      "sha256": "b56974edbc247cc901c615e67bb1ccb26b7df7eac0458508af93497151308bc2"
+    },
+    {
+      "path": "source/upstream_vla_touch/VLA/residual_controller/bridge/networks/conditional_unet_1D.py",
+      "bytes": 14064,
+      "sha256": "4252efd35e99c3d6eb70cbad12213376432ff7242b3273cbd45a60f76175a1e7"
+    },
+    {
+      "path": "source/upstream_vla_touch/VLA/residual_controller/bridge/networks/conditional_unet_1D_si.py",
+      "bytes": 1815,
+      "sha256": "cba3eb8104785f65b7980e4920ecff26a5bcb574c1a791befbc527b77cedb6ad"
+    },
+    {
+      "path": "source/upstream_vla_touch/VLA/residual_controller/bridge_controller.py",
+      "bytes": 12181,
+      "sha256": "37666b9b78a99e385d5bc3d58147f824bca5b246441a329bd4598a888e63ae9c"
+    },
+    {
+      "path": "source/upstream_vla_touch/VLA/residual_controller/frank_inference_eef.py",
+      "bytes": 27204,
+      "sha256": "7beca41895f45876d680e8227d9fff7891091a3e1a5b2a8da244ace1c2867822"
+    },
+    {
+      "path": "source/upstream_vla_touch/VLA/residual_controller/visual_encoder.py",
+      "bytes": 5710,
+      "sha256": "b0c53458a12d16a75a532fcf937c05c4824924d7842a3bcefeb11d54e32f2365"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/README.md",
+      "bytes": 6269,
+      "sha256": "f1abf59c9823c8a47509b6bcd7ef1799255f4a4af3623625e33b299b06ece23e"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/octopi_s/TOUCH_VLA_README.md",
+      "bytes": 13465,
+      "sha256": "d65a7be2c61019c4fb301e98b60137497cde47d4c00329934c3037ca5b1f0557"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/octopi_s/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/octopi_s/touch_vla.py",
+      "bytes": 14039,
+      "sha256": "4fae571f7ffff35024a61136062a34230dbd30260850978b1c816523c14247ca"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/octopi_s/utils/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/octopi_s/utils/dataset.py",
+      "bytes": 11652,
+      "sha256": "0001477b8c482d443cfb920a4db3b94bb7f5d88226cb9e19a8ae4c0307c2e5db"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/octopi_s/utils/encoder.py",
+      "bytes": 30453,
+      "sha256": "b12db30ae32ae533fde4a469401df1ff3ee053761cc53903707065a69c7fff26"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/octopi_s/utils/physiclear_constants.py",
+      "bytes": 27451,
+      "sha256": "e2760b0e9f25d056deb167e5426efa47bfaf76c7f0d700256df5db2a8ecb9abd"
+    },
+    {
+      "path": "source/upstream_vla_touch/octopi/requirements.txt",
+      "bytes": 232,
+      "sha256": "c251f1813efbc72132c919411352b9ae9275d1bc6689cbc1f2d01351165bc560"
+    }
+  ]
+}

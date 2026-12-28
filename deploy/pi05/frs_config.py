@@ -143,10 +143,10 @@ def parse_gripper_hysteresis_config(
 
 def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     """Validate the FRS profile without importing JAX or training modules."""
-    from utils.tacfrs import TRSpec
+    from .frs_spec import SharedFRSSpec, deployment_spec
 
     raw = _mapping(config.get("frs"), "frs")
-    spec = TRSpec.from_config(config)
+    spec = deployment_spec(config)
     task = parse_task_switch(config)
     model = _mapping(config.get("model"), "model")
     if model.get("state_action_profile") != spec.profile:
@@ -159,7 +159,7 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     if _integer(model.get("action_dim"), "model.action_dim") not in valid_action_dims:
         raise ValueError(f"model.action_dim must be one of {valid_action_dims} for num_arms={spec.num_arms}")
     bypass = _boolean(raw.get("hard_low_gate_bypass", False), "frs.hard_low_gate_bypass")
-    if bypass and (spec.num_arms != 1 or spec.residual):
+    if bypass and (spec.num_arms != 1 or spec.residual or isinstance(spec, SharedFRSSpec)):
         raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or TR-07")
     if model.get("state_action_profile", "dual-arm-20x20") == "single-right-arm-7x10" and task != 0:
         raise ValueError("single-right-arm FRS deployment requires task=0")
@@ -171,6 +171,8 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         raw.get("verify_source_checkpoint_fingerprint", False),
         "frs.verify_source_checkpoint_fingerprint",
     )
+    if isinstance(spec, SharedFRSSpec) and raw.get("verify_source_checkpoint_fingerprint"):
+        raise ValueError("shared-v1 has no source checkpoint fingerprint")
     required = (
         "checkpoint",
         "tactile_encoder_checkpoint",

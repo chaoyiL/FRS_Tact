@@ -1,0 +1,54 @@
+checkpoint: ~/ckpt/VLA-Touch-FRS-Tact/tasks/insert/controller/controller.pt
+device: cuda:0
+seed: 42
+diffusion_steps: 10
+connection:
+  address: 127.0.0.1
+  port: 26421
+  add_port: true
+  retry_interval_s: 1.0
+  observation_timeout_s: 60.0
+  token_env: VB_ROBOT_TOKEN
+  require_token: true
+observation:
+  data_type: vitac
+  observation_profile: deco_vitac_224
+  language_prompt: Firstly, use the hand to pick up the tube and then insert it back.
+  single_arm_mode: false
+  no_state_obs_mode: false
+control:
+  control_frequency: 30.0
+  controller_frequency: 80.0
+  action_horizon: 32
+  steps_per_inference: 8
+planner:
+  enabled: true
+  base_url: https://api.deepseek.com
+  model: deepseek-flash
+  api_key_env: DEEPSEEK_API_KEY
+  input_mode: vision
+  disable_thinking: true
+  timeout_s: 30
+  max_retries: 2
+  max_tokens: 512
+  history_rounds: 6
+  every_n_chunks: 8
+  scene_text: ''
+  trust_env: false
+octopi:
+  enabled: false
+  source_root: ~/ckpt/VLA-Touch-FRS-Tact/source/upstream_vla_touch
+  checkpoint_dir: ~/ckpt/VLA-Touch-FRS-Tact/pretrained/octopi
+  sensor_adapter: plain
+  history_frames: 5
+runtime:
+  auto_start: false
+  max_iterations: 0
+  observe_output: ../outputs/insert_observe_only.npz
+runtime_paths:
+  rdt_checkpoint: ~/ckpt/VLA-Touch-FRS-Tact/tasks/insert/rdt/best
+  rdt_source_root: ../vendor/rdt
+  dinov2_model: ~/ckpt/VLA-Touch-FRS-Tact/pretrained/dinov2-small
+  siglip_model: ~/ckpt/VLA-Touch-FRS-Tact/pretrained/siglip-so400m-patch14-384
+  text_model: ~/ckpt/VLA-Touch-FRS-Tact/pretrained/t5-v1_1-xxl
+  local_files_only: true

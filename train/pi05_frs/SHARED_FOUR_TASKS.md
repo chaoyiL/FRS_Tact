@@ -234,8 +234,8 @@ insert 报告为 `runs/shared_frs/evaluation_insert.json`。
 Pi0.5 反向积分得到的 `x_base` 和冻结 encoder 的触觉历史 embedding。归一化与反归一化仍使用
 该任务自己的统计量。20/32D 接口中空闲/填充维度必须从冻结 VLA 的 predicted endpoint 恢复。
 
-现有部署端不能仅替换 checkpoint 路径就把这份共享 20D 模型当作旧 10D 模型加载；
-本次提供训练、离线验证和模型级适配，实机部署入口接线需要单独完成。
+部署时使用 [shared-v1 配置](../../configs/tacfrs_shared.yaml) 和 [Pi0.5 共享部署入口](../../deploy/pi05/README.md#四任务共享-frs)。
+客户端根据源策略目录名与归一化资产选择活动手腕。
 
 ## 上传共享 best 到 Hugging Face
 
@@ -269,4 +269,3 @@ bash scripts/upload_frs_pi05_shared_ckpt.sh \
 `opt_state.treedef.pkl`。保留完整文件清单，下载后才能通过当前 v3 loader 的校验；
 不要只上传 `best` 链接或单独的 `params.npz`。metadata 已包含结构、best epoch、验证指标、
 episode 划分和 encoder 来源。四个冻结 VLA、encoder、大数据及历史 checkpoint 不会被上传。
-这份共享 20D checkpoint 的部署仍需对应适配入口。

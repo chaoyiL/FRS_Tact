@@ -340,7 +340,7 @@ def make_server_config(config):
         "no_state_obs_mode": False,
         "steps_per_inference": config.control.steps_per_inference,
         "action_horizon": 50,
-        "observation_profile": "pi05_vitac_224",
+        "observation_profile": f"pi05_{config.observation.data_type}_224",
         "execution_protocol": "frs_steering_v1",
         "steering_protection_interval_s": None,
         "frs_tactile_keys": [],

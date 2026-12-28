@@ -111,9 +111,9 @@ def print_startup_summary(
     print(f"[startup] cameras={cameras}")
     print(f"[startup] jax_backend={backend} devices=[{device_text}]")
     if mode == "frs":
-        from utils.tacfrs import TRSpec
+        from .frs_spec import deployment_spec
 
-        spec = TRSpec.from_config(config)
+        spec = deployment_spec(config)
         frs = section(config, "frs")
         print(
             f"[startup] tacfrs={spec.tr_version} arms={spec.num_arms} "
@@ -335,10 +335,10 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
     if not isinstance(payload, dict):
         raise ValueError("config root must be a mapping")
     if mode == "frs":
-        from utils.tacfrs import TRSpec
+        from .frs_spec import deployment_spec
 
         config = dict(section(payload, "deploy"))
-        spec = TRSpec.from_config(config)
+        spec = deployment_spec(config)
         config["model"] = spec.model_config(section(config, "model"))
         config["observation"] = {
             "single_arm_mode": spec.num_arms == 1,
@@ -376,8 +376,11 @@ def _resolve_local(value: str, config_path: Path, *, relative_to_config: bool = 
     path = Path(value).expanduser()
     if path.is_absolute():
         return str(path)
+    if relative_to_config:
+        # Shared manifests match the configured checkpoint name, including symlink aliases.
+        return os.path.abspath(config_path.parent / path)
     candidate = (config_path.parent / path).resolve()
-    return str(candidate) if relative_to_config or candidate.exists() else value
+    return str(candidate) if candidate.exists() else value
 
 
 def make_policy_config(
