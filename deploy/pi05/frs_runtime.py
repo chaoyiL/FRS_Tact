@@ -960,7 +960,12 @@ class FRSRuntime:
             decoded_array, delta, max_abs, residual_clamped = self._validated_decoded(decoded)
         decode_finished = time.time()
         selected = decoded_array[0, action_index]
-        if not low_gate_bypassed and self.config.temporal_ensemble_coeff is not None:
+        # TR-07 的第 k 行由当前观测监督。旧请求的同列预测不参与该行的执行。
+        if (
+            not self.spec.aligned
+            and not low_gate_bypassed
+            and self.config.temporal_ensemble_coeff is not None
+        ):
             candidates = [
                 item.decoded_normalized[0, action_index] for *_, item in self._request_results.values()
             ]

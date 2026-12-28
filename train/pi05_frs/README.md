@@ -53,7 +53,7 @@ FRS_FOREGROUND=1 bash train/pi05_frs/scripts/start_frs_pi05_train.sh configs/tac
 启动脚本会读 `env_path`，可用 `TRAIN_PI05_FRS_PYTHON` 指定训练解释器。不设 `FRS_FOREGROUND=1` 时优先用 tmux。默认示例限定 32 条训练、24 条验证轨迹和 12 轮。该预算限制动作缓存和训练样本，首次触觉预计算仍按数据集逐帧执行。对比不同 TR 时复用同一组缓存，每次改用独立的 `train.frs_training.output`。
 
 - 有效窗口需要完整的历史和 H 步非终止动作。按 LeRobot 原始帧读取 t+k，缓存起点间距不会放大 k。状态与缓存起点不一致会报错。
-- 各轮验证用相同的抽样位置和实时条件，记录归一化动作上的 `val_mse_gt`、`val_vla_mse_gt`、`val_mse_vla`。主版本按 `val_mse_gt` 最小值选模。此指标不含客户端旁路、限幅或时间加权。
+- 各轮验证用相同的抽样位置和实时条件，记录归一化动作上的 `val_mse_gt`、`val_vla_mse_gt`、`val_mse_vla`。主版本按 `val_mse_gt` 最小值选模。此指标不含客户端旁路、限幅或 TR-04、TR-06 的时间加权。
 - 输出包括 `history.csv`、`best` 和 `last`。同一训练中断后设置 `resume: true`，从完整轮次恢复模型与优化器。配置、缓存或版本变化需使用新输出目录。部署使用固定的 checkpoint 目录，复制时解引用软链接。详见[部署说明](../../deploy/pi05/README.md#tacfrs-单右臂与双臂)。
 
 评估时间错配时，用同一批未参与训练的轨迹，固定初始化、批次、训练轮数与后处理。分开比较起点只解码一次、只更新状态、同时更新触觉和状态三种回放，并保留原始 VLA。按执行位置分段计算 MSE，先按轨迹求均值，再按轨迹做配对重采样。进一步对比仅加随机行、刷新条件、再刷新监督 Gate，可区分各项贡献。

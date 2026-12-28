@@ -119,6 +119,7 @@ deploy:
     decode_steps: 10
     decode_solver: fireflow
     steering_protection_interval_s: null
+    # 仅 TR-04、TR-06 使用。TR-07 只取当前请求的执行行。
     temporal_ensemble_coeff: 0.1
     gripper_gain: null
     verify_source_checkpoint_fingerprint: false

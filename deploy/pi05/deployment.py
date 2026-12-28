@@ -347,6 +347,8 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
         }
         frs = dict(section(config, "frs"))
         frs.setdefault("tactile_keys", list(spec.tactile_keys))
+        if spec.aligned:
+            frs.pop("temporal_ensemble_coeff", None)
         config["frs"] = frs
     else:
         config = payload

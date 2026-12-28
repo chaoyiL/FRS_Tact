@@ -178,6 +178,10 @@ bash deploy/pi05/scripts/start_pi05_right.sh --max-iterations 1
 checkpoint 中的版本、臂数、通道顺序、动作宽度和解码器规格；旧格式权重需要
 重新训练。`frs.hard_low_gate_bypass` 默认关闭，仅支持单臂 TR-04 或 TR-07。
 
+TR-07 用执行时刻的触觉历史和状态更新预测，只取本次请求的第 `action_index` 行。
+相同请求重试时返回缓存结果。历史请求的预测不参与新请求的动作计算。
+`deploy.frs.temporal_ensemble_coeff` 只用于 TR-04 和 TR-06，切换到 TR-07 时该字段从生效配置中移除。
+
 单臂 profile 的两路触觉为 `tactile_left_1`、`tactile_right_1`，双臂在此前按顺序
 增加 `tactile_left_0`、`tactile_right_0`。单臂客户端将服务器 20D state 的 `[7:14]`
 投影给右手模型，再把 10D 右手动作扩展为 20D wire 动作；左臂保持当前姿态和夹爪
