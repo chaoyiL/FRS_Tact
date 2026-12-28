@@ -8,6 +8,7 @@ import yaml
 
 from deploy.pi05.deployment import load_deployment_config, load_deployment_config_bytes, make_server_config
 from deploy.pi05.manual_tilt import parse_manual_tilt_config
+from utils.tacfrs import TRSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 VISION = ROOT / "deploy/pi05/configs"
@@ -49,6 +50,18 @@ class DeploymentConfigTest(unittest.TestCase):
                 self.assertEqual(msg.keys(), FIELDS | {"execution_protocol", "frs_tactile_keys"})
                 self.assertEqual(msg["execution_protocol"], "frs_steering_v1")
                 self.assertEqual(msg["frs_tactile_keys"], ["observation.images.tactile_left_1", "observation.images.tactile_right_1"])
+
+    def test_tr07_uses_current_residual_without_gate_bypass(self):
+        payload = yaml.safe_load((ROOT / "configs/tacfrs.yaml").read_bytes())
+        config = load_deployment_config_bytes(yaml.safe_dump(payload).encode(), "frs")
+        spec = TRSpec.from_config(config)
+        self.assertEqual(spec, TRSpec("TR-07", 1, 9))
+        self.assertEqual(spec.metadata["loss_mode"], "aligned_residual_flow")
+        self.assertNotIn("temporal_ensemble_coeff", config["frs"])
+        self.assertEqual(config["frs"]["max_normalized_residual_abs"], 0.5)
+        payload["deploy"]["frs"]["hard_low_gate_bypass"] = True
+        with self.assertRaisesRegex(ValueError, "hard_low_gate_bypass"):
+            load_deployment_config_bytes(yaml.safe_dump(payload).encode(), "frs")
 
     def test_reject_client_hardware_overrides(self):
         for section, key in (("model", "camera_map"), ("control", "controller_frequency"),

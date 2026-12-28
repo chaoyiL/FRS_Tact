@@ -368,9 +368,7 @@ def _require_equal(actual: Any, expected: Any, name: str) -> None:
 
 def _checkpoint_gate_contract(
     extra: Mapping[str, Any],
-) -> tuple[float, float, float] | None:
-    if extra.get("loss_mode") not in {"composite_nearest", "aligned_composite"}:
-        return None
+) -> tuple[float, float, float]:
     try:
         tau = float(extra["gate_tau"])
         temperature = float(extra["gate_temperature"])
@@ -481,8 +479,8 @@ class FRSRuntime:
         self.config = parse_frs_config(raw_config, config_path=config_path)
         if self.config.tactile_keys != spec.tactile_keys:
             raise ValueError("frs.tactile_keys do not match the TacFRS arm contract")
-        if self.config.hard_low_gate_bypass and (spec.num_arms != 1 or spec.residual):
-            raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or TR-07")
+        if self.config.hard_low_gate_bypass and not spec.supports_low_gate_bypass:
+            raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04")
         self.model, self.metadata = load_frs_checkpoint(self.config.checkpoint, spec=spec)
         self.encoder = load_tactile_encoder(self.config.tactile_encoder_checkpoint)
         encoder_config = tactile_clip_config_from_dict(self.encoder.metadata["tactile_clip_config"])
@@ -539,11 +537,11 @@ class FRSRuntime:
         _require_equal(decoder.num_tactile_tokens, len(self.config.tactile_keys), "tactile tokens")
         _require_equal(extra.get("action_dim"), pc.action_dim, "cached VLA action_dim")
         self._gate_contract = (
-            _checkpoint_gate_contract(extra) if self.spec.num_arms == 1 else None
+            _checkpoint_gate_contract(extra) if self.spec.supports_low_gate_bypass else None
         )
         if self.config.hard_low_gate_bypass and self._gate_contract is None:
             raise ValueError(
-                "frs.hard_low_gate_bypass requires a single-arm TR-04 or TR-07 checkpoint"
+                "frs.hard_low_gate_bypass requires a single-arm TR-04 checkpoint"
             )
         learned_residual = self.spec.residual
         if learned_residual:
@@ -724,6 +722,9 @@ class FRSRuntime:
             raise ValueError(
                 f"TacFRS compact output must have shape {compact_endpoint.shape}, got {executed.shape}"
             )
+        if self.spec.aligned:
+            # TR-07 在归一化通道上预测 GT − VLA，后续统一限制相对冻结计划的修正量。
+            executed = compact_endpoint + executed
         return endpoint.at[..., indices].set(executed), residual, gate_logits
 
     @staticmethod

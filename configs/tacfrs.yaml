@@ -1,6 +1,6 @@
 # 单任务 TacFRS。训练路径相对仓库根目录。训练数据映射仅用于训练。部署时相机由机器人服务端指定。
 train:
-  tr_version: TR-04  # TR-04 / TR-06 / TR-07
+  tr_version: TR-07  # TR-04 / TR-06 / TR-07（无门控残差流）
   num_arms: 1
   output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
   checkpoint: checkpoints/model/pi05_task3_0830_1w
@@ -53,18 +53,17 @@ train:
     use_quantile_norm: true
   frs_training:
     # TR-07 可单独设置 sampled_step_weight，默认 0.5，整块权重为其补数。
-    output: train/pi05_frs/outputs/insert02/tr04
+    output: train/pi05_frs/outputs/insert02/tr07_residual
     tactile_window_divisor: 5
     history_stride: 3
-    gate_tau: 0.4
-    gate_temperature: 0.1
     aux_decode_weight: 4.0
     aux_decode_steps: 10
     aux_decode_solver: fireflow
-    # Safety、Rank、Repair 的权重和 margin 仅用于 TR-04。
+    # 以下 Gate、Safety、Rank、Repair 参数仅用于 TR-04。
+    gate_tau: 0.4
+    gate_temperature: 0.1
     low_gate_safety_weight: 0.5
     low_gate_safety_margin: 0.03
-    # 三段 Gate 的两个阈值由 TR-04 和 TR-07 共用。
     rank_low_gate_threshold: 0.3
     rank_high_gate_threshold: 0.7
     rank_weight: 4.0
@@ -83,16 +82,16 @@ train:
     min_lr_ratio: 0.1
     lr_schedule: cosine
     batch_size: 32
-    epochs: 12
+    epochs: 40
     validation_steps: 10
-    eval_every: 1
+    eval_every: 2
     seed: 42
     resume: false
     resume_from: null
 
 # 部署独立读取此段。相对资产路径以本文件所在目录为基准。
 deploy:
-  tr_version: TR-04  # TR-04 / TR-06 / TR-07
+  tr_version: TR-07  # TR-04 / TR-06 / TR-07（无门控残差流）
   num_arms: 1
   output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
   checkpoint: ../checkpoints/model/pi05_task3_0830_1w
@@ -110,7 +109,8 @@ deploy:
     use_quantile_norm: true
   frs:
     enabled: true
-    checkpoint: ../train/pi05_frs/outputs/insert02/tr04/best
+    # 固定部署快照。重新训练后可显式切到对应输出目录的 best 或 last。
+    checkpoint: ../checkpoints/model/pi05_frs_insert02_tr07_residual_epoch40
     tactile_encoder_checkpoint: ../checkpoints/encoder/encoder_ckpt_0824
     tactile_window_divisor: 5
     history_stride: 3
@@ -124,7 +124,7 @@ deploy:
     verify_source_checkpoint_fingerprint: false
     max_normalized_action_abs: 8.0
     max_normalized_delta_rms: 4.0
-    hard_low_gate_bypass: false
+    hard_low_gate_bypass: false  # 仅单臂 TR-04 可开启
     max_normalized_residual_abs: 0.5
   connection:
     address: 127.0.0.1

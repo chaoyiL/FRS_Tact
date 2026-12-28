@@ -74,7 +74,8 @@ def _conditions(config, spec):
             action_horizon=model["action_horizon"], window_divisor=hp.get("tactile_window_divisor", 1),
         ),
         history_stride=hp.get("history_stride", 3), embedding_dim=model.get("tactile_embedding_dim", 512),
-        image_size=model.get("tactile_image_size", 224), build_episode_baselines=True,
+        image_size=model.get("tactile_image_size", 224),
+        build_episode_baselines=spec.tr_version in ("TR-04", "TR-06"),
     )
 
 
@@ -95,22 +96,17 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False):
         if not validation:
             tactile = data.encode_cache_indices(ix)
             batch.update(state=state, tactile=tactile)
-            if spec.tr_version in ("TR-04", "TR-07"):
+            if spec.tr_version == "TR-04":
                 baseline = data.baseline_tokens_for_cache_indices(ix)
-
-                def gates(tokens):
-                    if spec.num_arms == 1:
-                        change = tactile_change_from_tokens(tokens, baseline)[:, None]
-                    else:
-                        change = tactile_change_per_wrist_from_tokens(tokens, baseline)
-                    return gate_weights_from_change(
-                        change, tau=hp.get("gate_tau", 0.5), temperature=hp.get("gate_temperature", 0.1)
-                    )
-
-                batch["gate"] = gates(np.asarray(tactile[:, -1]))
-                if spec.aligned:
-                    batch["live_gate"] = gates(live_t[:, -1])
-                elif len(pairs.sources) > 1:
+                tokens = np.asarray(tactile[:, -1])
+                if spec.num_arms == 1:
+                    change = tactile_change_from_tokens(tokens, baseline)[:, None]
+                else:
+                    change = tactile_change_per_wrist_from_tokens(tokens, baseline)
+                batch["gate"] = gate_weights_from_change(
+                    change, tau=hp.get("gate_tau", 0.5), temperature=hp.get("gate_temperature", 0.1)
+                )
+                if len(pairs.sources) > 1:
                     batch["source"] = pairs.source_and_local_indices(ix)[0]
         yield ix, batch
 
@@ -128,6 +124,8 @@ def _make_validator(data, indices, spec, hp):
                 model, batch["z"], tactile, state=state, num_steps=hp.get("validation_steps", 10),
                 solver=hp.get("aux_decode_solver", "fireflow"),
             )
+            if spec.aligned:
+                actions = batch["vla"] + actions
         return actions[jax.numpy.arange(actions.shape[0]), batch["k"]]
 
     def validate(model):
@@ -150,7 +148,7 @@ def _make_validator(data, indices, spec, hp):
 def _metadata(config, data, spec):
     hp = config["frs_training"]
     manifest = data.pairs.manifest
-    return {
+    extra = {
         **spec.metadata,
         "action_dim": manifest["action_dim"],
         "cache_records_sha256": manifest["records_sha256"],
@@ -159,21 +157,25 @@ def _metadata(config, data, spec):
         "tactile_window": data.tactile_window,
         "tactile_window_divisor": hp.get("tactile_window_divisor", 1),
         "history_stride": data.history_stride,
-        "gate_tau": hp.get("gate_tau", 0.5),
-        "gate_temperature": hp.get("gate_temperature", 0.1),
-        "low_gate_threshold": hp.get("rank_low_gate_threshold", 0.3),
-        "high_gate_threshold": hp.get("rank_high_gate_threshold", 0.7),
         "aux_decode_steps": hp.get("aux_decode_steps", 10),
         "aux_decode_solver": hp.get("aux_decode_solver", "fireflow"),
-        "residual_bound": hp.get("residual_bound", 0.25),
-        "oracle_safe_mse_threshold": hp.get("oracle_safe_mse_threshold", 0.01),
-        "oracle_repair_mse_threshold": hp.get("oracle_repair_mse_threshold", 0.03),
         "sampled_step_weight": hp.get("sampled_step_weight", 0.5) if spec.aligned else 0.0,
         "training_configuration": {
             **config,
             "frs_training": {k: v for k, v in hp.items() if k not in ("resume", "resume_from", "output")},
         },
     }
+    if not spec.aligned:
+        extra.update(
+            gate_tau=hp.get("gate_tau", 0.5),
+            gate_temperature=hp.get("gate_temperature", 0.1),
+            low_gate_threshold=hp.get("rank_low_gate_threshold", 0.3),
+            high_gate_threshold=hp.get("rank_high_gate_threshold", 0.7),
+            residual_bound=hp.get("residual_bound", 0.25),
+            oracle_safe_mse_threshold=hp.get("oracle_safe_mse_threshold", 0.01),
+            oracle_repair_mse_threshold=hp.get("oracle_repair_mse_threshold", 0.03),
+        )
+    return extra
 
 
 def train_or_evaluate(config: Mapping[str, Any], spec: TRSpec, *, evaluate: bool = False) -> None:

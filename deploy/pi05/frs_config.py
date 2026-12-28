@@ -153,8 +153,8 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     if _integer(model.get("action_dim"), "model.action_dim") not in valid_action_dims:
         raise ValueError(f"model.action_dim must be one of {valid_action_dims} for num_arms={spec.num_arms}")
     bypass = _boolean(raw.get("hard_low_gate_bypass", False), "frs.hard_low_gate_bypass")
-    if bypass and (spec.num_arms != 1 or spec.residual or isinstance(spec, SharedFRSSpec)):
-        raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or TR-07")
+    if bypass and not spec.supports_low_gate_bypass:
+        raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04")
     if model.get("state_action_profile", "dual-arm-20x20") == "single-right-arm-7x10" and task != 0:
         raise ValueError("single-right-arm FRS deployment requires task=0")
     parse_task1_motion_gain_config(config)

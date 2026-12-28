@@ -8,7 +8,7 @@ from typing import Any
 METHODS = {
     "TR-04": "composite_nearest",
     "TR-06": "learned_residual",
-    "TR-07": "aligned_composite",
+    "TR-07": "aligned_residual_flow",
 }
 ABLATIONS = {"TR-01": "gt_flow", "TR-02": "vla_flow"}
 
@@ -46,11 +46,17 @@ class TRSpec:
 
     @property
     def residual(self) -> bool:
+        """TR-06 的直接残差与门控头，跳过反演。"""
         return self.tr_version == "TR-06"
 
     @property
     def aligned(self) -> bool:
+        """TR-07 从反演结果解码残差，按当前执行行对齐观测。"""
         return self.tr_version == "TR-07"
+
+    @property
+    def supports_low_gate_bypass(self) -> bool:
+        return self.tr_version == "TR-04" and self.num_arms == 1
 
     @property
     def state_dim(self) -> int:

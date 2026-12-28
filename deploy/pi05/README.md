@@ -138,15 +138,19 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 
 ## TacFRS 单右臂与双臂
 
-统一配置的 `deploy.tr_version` 支持 `TR-04`、`TR-06` 和 `TR-07`；
-`num_arms` 为 1 或 2，`output_dim_per_arm` 为 9 或 10。每臂输出 9 维时，
-位置和旋转来自 TacFRS、夹爪来自 VLA；输出 10 维时，夹爪也使用 TacFRS 输出。
-双臂按左、右各 10 维排列，VLA 若输出 32 维则保留其余 padding。部署会核对
-checkpoint 中的版本、臂数、通道顺序、动作宽度和解码器规格；旧格式权重需要
-重新训练。`frs.hard_low_gate_bypass` 默认关闭，仅支持单臂 TR-04 或 TR-07。
+统一配置的 `deploy.tr_version` 默认使用残差版 `TR-07`，也支持 `TR-04` 和 `TR-06`。
+默认的 `deploy.frs.checkpoint` 指向 `checkpoints/model/pi05_frs_insert02_tr07_residual_epoch40`。
+这是 Insert02 单右臂的第 40 轮推理快照，权重需在本机提供。也可指定[重新训练](../../train/pi05_frs/README.md)得到的 `best` 或 `last`。
+加载时会核对版本、训练目标、臂数、通道顺序、动作宽度和解码器规格。TR-07 要求 `loss_mode=aligned_residual_flow`，旧门控版权重无法加载。
 
-TR-07 用执行时刻的触觉历史和状态更新预测，只取本次请求的第 `action_index` 行。
-相同请求重试时返回缓存结果。历史请求的预测不参与新请求的动作计算。
+`num_arms` 为 1 或 2，`output_dim_per_arm` 为 9 或 10。每臂输出 9 维时，
+位置和旋转使用 TacFRS 修正，夹爪沿用 VLA。输出 10 维时，夹爪也使用 TacFRS 修正。
+双臂按左、右各 10 维排列，VLA 若输出 32 维则保留其余 padding。
+
+TR-07 每个动作块固定 VLA 计划 A 和反演起点 Z。每次请求用当前触觉历史与状态从 Z 解码残差，
+在归一化空间按 `frs.max_normalized_residual_abs` 逐维限幅（默认 ±0.5）并加回 A。
+客户端只取本次请求的第 `action_index` 行，再反归一化。相同请求重试时返回缓存结果。
+历史请求的预测不参与新请求的动作计算。`frs.hard_low_gate_bypass` 仅单臂 TR-04 可开启。
 `deploy.frs.temporal_ensemble_coeff` 只用于 TR-04 和 TR-06，切换到 TR-07 时该字段从生效配置中移除。
 
 单臂 profile 的两路触觉为 `tactile_left_1`、`tactile_right_1`，双臂在此前按顺序

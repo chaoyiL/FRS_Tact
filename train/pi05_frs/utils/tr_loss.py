@@ -57,23 +57,44 @@ def loss_components(
         )
         return {"vla_fm": jnp.mean(vla_loss)}
 
+    if spec.aligned:
+        # 两路条件共享从 Z 到归一化残差的同一条流，实时条件只监督第 k 行。
+        if gt.shape != a.shape or gt.shape != z.shape or gt.shape[-1] != spec.action_dim:
+            raise ValueError("TR-07 的示范、VLA 和反演结果必须匹配同一紧凑动作块")
+        target = gt - a
+        beta = training.get("sampled_step_weight", 0.5)
+        opts = dict(state_keep_mask=keep, num_steps=steps, solver=solver)
+        fm = flow.flow_matching_loss_per_sample(
+            model, z, target, u, tactile, state=state, state_keep_mask=keep,
+        )
+        end = flow.decode_actions(model, z, tactile, state=state, **opts)
+
+        rows = jnp.arange(z.shape[0]), batch["k"]
+        time = u[:, None, None]
+        x = (1 - time) * z + time * target
+        live, live_state = batch["live_tactile"], batch["live_state"]
+        live_v = model(x, u, live, state=live_state, state_keep_mask=keep)[rows]
+        live_end = flow.decode_actions(model, z, live, state=live_state, **opts)[rows]
+        return {
+            "fm": (1 - beta) * jnp.mean(fm),
+            "decode": (1 - beta) * decode_weight * jnp.mean(jnp.square(end - target)),
+            "row_fm": beta * jnp.mean(jnp.square(live_v - (target - z)[rows])),
+            "row_decode": beta * decode_weight * jnp.mean(jnp.square(live_end - target[rows])),
+        }
+
     low = training.get("rank_low_gate_threshold", 0.3)
     high = training.get("rank_high_gate_threshold", 0.7)
     n, d = spec.num_arms, spec.output_dim_per_arm
 
-    def effective_gate(raw):
-        return flow.three_region_effective_gate_weights(
-            raw, low_gate_threshold=low, high_gate_threshold=high,
-        )
-
     def wrist_mse(x, y):
-        # 同时支持整块 [B,H,A] 和抽中行 [B,A]。
         return jnp.mean(jnp.square(x - y).reshape(x.shape[0], -1, n, d), axis=(1, 3))
 
     gates = batch["gate"]
     if gates.shape != (gt.shape[0], n) or gt.shape[-1] != spec.action_dim:
         raise ValueError("门控和紧凑动作维度与 TR 配置不一致")
-    g = effective_gate(gates)
+    g = flow.three_region_effective_gate_weights(
+        gates, low_gate_threshold=low, high_gate_threshold=high,
+    )
     w = jnp.repeat(g, d, axis=1)[:, None, :]
     target = w * gt + (1 - w) * a
     fm = flow.flow_matching_loss_per_sample(
@@ -84,41 +105,16 @@ def loss_components(
     )
     e_gt, e_vla = wrist_mse(decoded, gt), wrist_mse(decoded, a)
     end = decode_weight * flow.mixed_endpoint_mse(g, e_gt, e_vla)
-    if spec.tr_version == "TR-04":
-        safety, rank, repair = flow.wrist_constraints(
-            e_gt, e_vla, wrist_mse(a, gt), gates, batch.get("source"),
-            low_gate_threshold=low, high_gate_threshold=high,
-            low_gate_safety_weight=training.get("low_gate_safety_weight", 0.5),
-            low_gate_safety_margin=training.get("low_gate_safety_margin", 0.03),
-            rank_weight=training.get("rank_weight", 4.0), rank_margin=training.get("rank_margin", 0.0),
-            repair_weight=training.get("repair_weight", 2.0), repair_margin=training.get("repair_margin", 0.0),
-        )
-        terms = {"fm": fm, "decode": end, "low_safety": safety, "rank": rank, "repair": repair}
-        return {key: jnp.mean(value) for key, value in terms.items()}
-
-    # TR-07 两个分支都只用 FM 和端点损失。刷新到 t+k 的条件，只监督抽中的行。
-    beta = training.get("sampled_step_weight", 0.5)
-    rows = jnp.arange(z.shape[0]), batch["k"]
-    live_gate = effective_gate(batch["live_gate"])
-    wk = jnp.repeat(live_gate, d, axis=1)
-    y = target.at[rows].set(wk * gt[rows] + (1 - wk) * a[rows])
-    time = u[:, None, None]
-    x = (1 - time) * z + time * y
-    live = batch["live_tactile"]
-    live_state = batch["live_state"]
-    velocity = model(x, u, live, state=live_state, state_keep_mask=keep)
-    live_decoded = flow.decode_actions(
-        model, z, live, state=live_state, state_keep_mask=keep, num_steps=steps, solver=solver,
-    )[rows]
-    row_end = flow.mixed_endpoint_mse(
-        live_gate, wrist_mse(live_decoded, gt[rows]), wrist_mse(live_decoded, a[rows]),
+    safety, rank, repair = flow.wrist_constraints(
+        e_gt, e_vla, wrist_mse(a, gt), gates, batch.get("source"),
+        low_gate_threshold=low, high_gate_threshold=high,
+        low_gate_safety_weight=training.get("low_gate_safety_weight", 0.5),
+        low_gate_safety_margin=training.get("low_gate_safety_margin", 0.03),
+        rank_weight=training.get("rank_weight", 4.0), rank_margin=training.get("rank_margin", 0.0),
+        repair_weight=training.get("repair_weight", 2.0), repair_margin=training.get("repair_margin", 0.0),
     )
-    return {
-        "fm": (1 - beta) * jnp.mean(fm),
-        "decode": (1 - beta) * jnp.mean(end),
-        "row_fm": beta * jnp.mean(jnp.square(velocity[rows] - (y - z)[rows])),
-        "row_decode": beta * decode_weight * jnp.mean(row_end),
-    }
+    terms = {"fm": fm, "decode": end, "low_safety": safety, "rank": rank, "repair": repair}
+    return {key: jnp.mean(value) for key, value in terms.items()}
 
 
 def make_train_step(spec: TRSpec, training: Mapping[str, Any], state_dropout_rate: float):
