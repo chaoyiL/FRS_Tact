@@ -78,9 +78,40 @@ mkdir -p "${HF_HUB_CACHE}" "${HF_DATASETS_CACHE}" "${HF_LEROBOT_HOME}" "${TMPDIR
 HF_DATASET_CACHE_DIR="${HF_DATASET_CACHE_DIR:-${WORKSPACE_ROOT}/huggingface/datasets}"
 REQUESTED_DATASETS=()
 SMOLVLA_VISUAL_ONLY=0
+MODEL_REPO=""
+MODEL_REVISION="main"
+MODEL_LOCAL_DIR=""
+MODEL_INCLUDES=()
+MODEL_MAX_WORKERS=3
+REQUESTED_CACHE_DIR=""
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     while (( $# > 0 )); do
         case "$1" in
+            --model)
+                [[ $# -ge 2 ]] || { echo "--model requires a repository name" >&2; exit 2; }
+                MODEL_REPO="$2"
+                shift 2
+                ;;
+            --revision)
+                [[ $# -ge 2 ]] || { echo "--revision requires a revision" >&2; exit 2; }
+                MODEL_REVISION="$2"
+                shift 2
+                ;;
+            --local-dir)
+                [[ $# -ge 2 ]] || { echo "--local-dir requires a path" >&2; exit 2; }
+                MODEL_LOCAL_DIR="$2"
+                shift 2
+                ;;
+            --include)
+                [[ $# -ge 2 ]] || { echo "--include requires a pattern" >&2; exit 2; }
+                MODEL_INCLUDES+=("$2")
+                shift 2
+                ;;
+            --max-workers)
+                [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || { echo "--max-workers requires a positive integer" >&2; exit 2; }
+                MODEL_MAX_WORKERS="$2"
+                shift 2
+                ;;
             --dataset)
                 [[ $# -ge 2 ]] || { echo "--dataset requires a repository name" >&2; exit 2; }
                 REQUESTED_DATASETS+=("${2##*/}")
@@ -97,16 +128,24 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
             --cache-dir)
                 [[ $# -ge 2 ]] || { echo "--cache-dir requires a path" >&2; exit 2; }
                 HF_DATASET_CACHE_DIR="$2"
+                REQUESTED_CACHE_DIR="$2"
                 shift 2
                 ;;
             -h|--help)
                 cat <<'EOF'
 Usage: bash scripts/download_data.sh [--dataset NAME | --insert_01]... [--smolvla-visual-only] [--cache-dir PATH]
+       bash scripts/download_data.sh --model REPO --local-dir PATH [--revision REV] [--include PATTERN]... [--max-workers N] [--cache-dir PATH]
 
 Without --dataset, downloads the datasets enabled in the DATASETS list.
 --insert_01 is a shortcut for --dataset insert_01.
 --smolvla-visual-only keeps only camera0 and camera1 plus non-visual fields.
 This is the only supported training-dataset download and v2.1 -> v3.0 path.
+
+Model mode reuses the configured Python and hf downloader without dataset conversion.
+REPO may be namespace/name or a name under KaiyueChen. Revision defaults to main.
+Downloads show progress, preserve partial files and retry failures up to three times.
+Repeat the same command after interruption to resume. No --force-download is used.
+Use a new --local-dir and --cache-dir for an independent replacement download.
 EOF
                 exit 0
                 ;;
@@ -116,6 +155,16 @@ EOF
                 ;;
         esac
     done
+    if [[ -n "$MODEL_REPO" ]]; then
+        if (( ${#REQUESTED_DATASETS[@]} > 0 || SMOLVLA_VISUAL_ONLY != 0 )); then
+            echo "--model cannot be combined with dataset options" >&2
+            exit 2
+        fi
+        [[ -n "$MODEL_LOCAL_DIR" ]] || { echo "--model requires --local-dir" >&2; exit 2; }
+    elif [[ -n "$MODEL_LOCAL_DIR" || "$MODEL_REVISION" != main || ${#MODEL_INCLUDES[@]} -gt 0 || "$MODEL_MAX_WORKERS" != 3 ]]; then
+        echo "--revision, --local-dir, --include and --max-workers require --model" >&2
+        exit 2
+    fi
 fi
 # ====================================================
 
@@ -196,6 +245,11 @@ check_deps() {
         echo "   ${DATA_HF} auth login"
         echo "=========================================="
         exit 1
+    fi
+
+    # Model downloads need only the shared Python/hf environment.
+    if [[ -n "$MODEL_REPO" ]]; then
+        return 0
     fi
 
     if ! "${DATA_PYTHON}" -c "import jsonlines; import torch; import lerobot.datasets.v30.convert_dataset_v21_to_v30" &>/dev/null; then
@@ -730,9 +784,79 @@ download_dataset() {
     log "完成下载与升级 ${repo_id}"
 }
 
+download_model() {
+    local repo_id="$MODEL_REPO"
+    local hf_help=""
+    local pattern=""
+    local attempt=0
+    local status=1
+    local args=()
+    [[ "$repo_id" == */* ]] || repo_id="${HF_NAMESPACE}/${repo_id}"
+
+    if [[ -n "$REQUESTED_CACHE_DIR" ]]; then
+        export HF_HUB_CACHE="$REQUESTED_CACHE_DIR"
+    fi
+    mkdir -p "$MODEL_LOCAL_DIR" "$HF_HUB_CACHE"
+    # Current hf owns its human progress display; a forced value fights its setup.
+    unset HF_HUB_DISABLE_PROGRESS_BARS
+    export HF_HUB_DISABLE_XET="${HF_HUB_DISABLE_XET:-1}"
+    export HF_HUB_ENABLE_HF_TRANSFER=0
+    export HF_HUB_DOWNLOAD_TIMEOUT="${HF_HUB_DOWNLOAD_TIMEOUT:-120}"
+    export HF_HUB_ETAG_TIMEOUT="${HF_HUB_ETAG_TIMEOUT:-30}"
+    export PYTHONUNBUFFERED=1
+
+    args=(download "$repo_id" --repo-type model --revision "$MODEL_REVISION"
+          --local-dir "$MODEL_LOCAL_DIR"
+          --max-workers "$MODEL_MAX_WORKERS")
+    hf_help="$("${DATA_HF}" download --help)"
+    if [[ "$hf_help" == *"--format"* ]]; then
+        args+=(--format human)
+        for pattern in "${MODEL_INCLUDES[@]}"; do
+            args+=(--include "$pattern")
+        done
+    else
+        export HF_HUB_DISABLE_PROGRESS_BARS=0
+        if (( ${#MODEL_INCLUDES[@]} > 0 )); then
+            # Older hf releases use one argparse list, newer releases repeat the flag.
+            args+=(--include "${MODEL_INCLUDES[@]}")
+        fi
+    fi
+
+    log "模型下载: $repo_id (revision: $MODEL_REVISION)"
+    log "下载源: ${HF_ENDPOINT:-Hugging Face 默认地址}"
+    log "下载工具: $DATA_HF"
+    log "本地目录: $MODEL_LOCAL_DIR"
+    log "Hub 缓存: $HF_HUB_CACHE"
+    log "保留断点；中断后原样运行此命令即可续传。"
+    trap 'log "下载已暂停，保留已下载文件和断点。"; exit 130' INT
+    trap 'log "下载已终止，保留已下载文件和断点。"; exit 143' TERM
+    for attempt in 1 2 3; do
+        log "下载尝试 $attempt/3"
+        if "${DATA_HF}" "${args[@]}"; then
+            log "模型下载完成: $MODEL_LOCAL_DIR"
+            return 0
+        else
+            status=$?
+        fi
+        if (( status == 130 || status == 143 )); then
+            return "$status"
+        fi
+        if (( attempt < 3 )); then
+            log "下载失败（退出码 $status），10 秒后从已有断点重试。"
+            sleep 10
+        fi
+    done
+    log "下载未完成；已有文件和断点已保留，可稍后重跑。"
+    return "$status"
+}
+
 main() {
     cd "${PROJECT_ROOT}"
     check_deps
+    if [[ -n "$MODEL_REPO" ]]; then
+        download_model
+        return
+    fi
     load_lerobot_config
     mkdir -p "$HF_DATASET_CACHE_DIR"
     mkdir -p "$V30_CONVERT_ROOT"
