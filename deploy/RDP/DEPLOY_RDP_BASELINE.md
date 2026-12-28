@@ -20,6 +20,11 @@ PCA 文件仍保存两臂各 15 个分量；单右臂模型使用输出的 `[15:
 
 ## 两端执行协议
 
+客户端发送任务推理配置，包括策略频率和动作协议。机器人控制器频率、相机设备、
+动作限幅和调度参数由 `vb3_robot_server` 本机配置决定，客户端不发送这些硬件设置。
+服务端默认左腕 `camera0` 使用 `/dev/video0`，右腕 `camera1` 使用 `/dev/video2`；
+实际设备由服务端 `configs/camera_config.py` 设置。
+
 异步 baseline 自动请求 `rdp_observation_deadline_v1`；同步对照仍使用
 `rdp_observation_step_v1`。模型输出相对固定 chunk 基底的目标，
 客户端将其转换为相对当前观测的动作。服务器保留这帧观测的原始 TCP 位姿快照，
@@ -28,20 +33,10 @@ PCA 文件仍保存两臂各 15 个分量；单右臂模型使用输出的 `[15:
 `scheduled` 只表示控制器已接受调度，不表示机器人已经到达。
 
 旧模型仍使用 `rdp_step_v3`；新客户端不能与不支持新协议的旧服务器混用。
-机器人服务器改动分为观测基底、执行时间和运动校验参考三份补丁。本机
-`/home/typhon/vb3_robot_server` 已应用三份；其他同版本服务器按未应用部分依次执行：
-
-```bash
-cd /path/to/vb3_robot_server
-git apply --check /path/to/FRS_Tact/deploy/RDP/server_patches/rdp_observation_step_v1.patch
-git apply /path/to/FRS_Tact/deploy/RDP/server_patches/rdp_observation_step_v1.patch
-git apply --check /path/to/FRS_Tact/deploy/RDP/server_patches/rdp_observation_deadline_v1.patch
-git apply /path/to/FRS_Tact/deploy/RDP/server_patches/rdp_observation_deadline_v1.patch
-git apply --check /path/to/FRS_Tact/deploy/RDP/server_patches/rdp_observation_motion_limits.patch
-git apply /path/to/FRS_Tact/deploy/RDP/server_patches/rdp_observation_motion_limits.patch
-```
-
-已经应用的服务器不要重复应用。其他版本需要先处理补丁上下文差异。
+机器人服务器需要同时支持上述观测基底、执行时间和运动校验合同。仓库提供观测基底
+和运动校验两份历史补丁，但未包含 deadline 补丁，不能仅靠它们配置完整的异步服务器。
+请使用已实现 `rdp_observation_deadline_v1` 的机器人服务器；同步运行需要的服务端也须
+支持 `rdp_observation_step_v1`。补丁仅供同版本迁移参考，不要重复应用。
 
 ## 启动
 
@@ -70,7 +65,6 @@ baseline 默认采用 `planning_mode: asynchronous`。一个后台线程运行 L
 ```yaml
 control:
   control_frequency: 30.0
-  controller_frequency: 80.0
   planning_mode: asynchronous
   ldp_inference_frequency: 6.0
   slow_update_interval: 16

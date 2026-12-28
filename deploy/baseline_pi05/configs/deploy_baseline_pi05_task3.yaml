@@ -10,8 +10,6 @@ source:
   model_action_dim: 10
   paligemma_variant: gemma_2b_lora
   action_expert_variant: gemma_300m_lora
-  camera_map:
-    right_wrist_0_rgb: observation.images.camera1
 norm_stats:
   dir: ../../../checkpoints/model/pi05_task3_0830_1w/assets
   asset_id: insert_0102_train90
@@ -55,7 +53,6 @@ observation:
   no_state_obs_mode: false
 control:
   control_frequency: 20.0
-  controller_frequency: 80.0
   action_horizon: 50
   steps_per_inference: 50
   max_normalized_action_abs: 8.0
@@ -69,7 +66,3 @@ logging:
   output_dir: ../../../outputs/baseline_pi05/task3_right_two_face/deployment_traces
   save_every: 1
   queue_size: 32
-server:
-  task: 0
-  dispatch_lead_time_s: 0.01
-  gripper_hysteresis_enabled: false

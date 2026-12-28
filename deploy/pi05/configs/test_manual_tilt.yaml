@@ -1,47 +1,12 @@
 # Standalone manual-tilt hardware test; no pi0.5 inference.
-# checkpoint/model/norm_stats are retained for server config parsing.
+# Start the vision server with --no-gripper-hysteresis.
 # The client does not load the checkpoint in --manual-tilt-only mode.
-checkpoint: ../../../checkpoints/model/pi05_task2_0902_8k
+checkpoint: ../../../checkpoints/model/pi05_task2_0902_12k
 seed: 0
 num_steps: 10
 
 # 0: direct model control, 1: tube-extraction guard, 2: bread-and-ketchup squeeze guard.
 task: 0
-task1:
-  max_world_xy_deviation_m: 0.005
-  left_release_height_m: 0.10
-  right_release_height_m: 0.04
-  hold_left_during_right_lift: true
-  approach_translation_gain: 1.2
-  translation_gain: 1.5
-  rotation_gain: 1.0
-  left_min_lift_height_m: 0.10
-  left_lift_speed_m_s: 0.04
-  right_preclose_forward_m: 0.005
-  right_preclose_speed_m_s: 0.02
-  right_preclose_tolerance_m: 0.001
-  right_preclose_stable_steps: 3
-task2:
-  right_release_drop_m: 0.01
-  right_release_speed_m_s: 0.01
-  left_grasp_command_m: 0.022
-  left_squeeze_command_m: 0.012
-  left_grasp_speed_m_s: 0.008
-  left_squeeze_speed_m_s: 0.003
-  left_grasp_tolerance_m: 0.002
-  right_release_open_threshold_m: 0.025
-  toast_offset_from_right_release_xyz_m: [0.0, 0.0, 0.08]
-  toast_xy_tolerance_m: 0.05
-  toast_z_tolerance_m: 0.03
-  left_squeeze_vla_threshold: 0.04
-  hold_pose_while_closing: true
-  right_lift_height_m: 0.05
-  right_left_shift_m: 0.2
-  right_motion_speed_m_s: 0.08
-  right_pose_tolerance_m: 0.005
-  right_home_tolerance_m: 0.01
-  right_home_rotation_tolerance_rad: 0.1
-  right_grasp_tolerance_m: 0.003
 
 model:
   # 改为 single-right-arm-7x10 时必须同时使用 7D state / 10D action 的右手 checkpoint。
@@ -53,9 +18,6 @@ model:
   robot_action_dim: 20
   paligemma_variant: gemma_2b_lora
   action_expert_variant: gemma_300m_lora
-  camera_map:
-    left_wrist_0_rgb: observation.images.camera0
-    right_wrist_0_rgb: observation.images.camera1
   empty_cameras: []
 
 norm_stats:
@@ -88,27 +50,8 @@ observation:
 
 control:
   control_frequency: 30.0
-  controller_frequency: 80.0
   action_horizon: 50
   steps_per_inference: 5  # Short chunks reduce the wait before processing q.
-  # Reject one unsafe model chunk and immediately re-infer while holding position.
-  # Stop the policy safely only after this many consecutive unsafe chunks.
-  max_consecutive_unsafe_chunks: 3
-
-gripper:
-  hysteresis_enabled: false  # Preserve feedback width without the close latch.
-  # VLA <= 0.09 locks the left gripper closed through return noise.
-  # Reopening is allowed only once the VLA width reaches 0.10.
-  left_close_threshold: 0.11
-  left_reopen_threshold: 0.13
-  left_closed_command: 0.01
-
-  # VLA 预测宽度 <= 0.09：右夹爪指令强制为 0.01
-  # 预测处于 0.09～0.10：保持当前闭合状态，防止抖动
-  # 预测 >= 0.10：解除闭合锁存，恢复 VLA 原始宽度
-  right_close_threshold: 0.09
-  right_reopen_threshold: 0.10
-  right_closed_command: 0.01
 
 runtime:
   auto_start: false
@@ -122,12 +65,6 @@ manual_tilt:
   # Axis in the PHYSICAL LEFT EE frame at takeover, NOT the world frame.
   # Start with a small angle to check the direction; negate angle_deg to reverse.
   axis_in_tool: [0.0, 1.0, 0.0]  # Physical left EE frame, not Quest.
-  # Must match server quest_2_ee_left_hand_fix_quest.npy: T_quest = T_ee @ C.
-  quest_to_ee_matrix:
-    - [-0.901160460608835, -0.33008303321024157, 0.28098935108291945, 0.10842647832720481]
-    - [-0.4325631629836868, 0.6424730287707434, -0.6325484308190924, 0.10352624958445733]
-    - [0.028265425254575482, -0.6915732777434899, -0.7217530514284681, -0.04473345562626278]
-    - [0.0, 0.0, 0.0, 1.0]
   max_position_error_m: 0.02
   max_position_speed_m_s: 0.04
   # Straight displacement in robot base coordinates, simultaneous with tilt.

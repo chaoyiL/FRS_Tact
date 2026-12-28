@@ -8,15 +8,13 @@ seed: 0
 jit: true
 num_steps: 10
 checkpoint_contract: {}
-rename_map:
-  observation.images.camera0: observation.images.camera1
 
 frs:
   enabled: true
   checkpoint: /home/typhon/FRS_Tact/checkpoints/frs/smolvla_right_frs
   tactile_encoder_checkpoint: /home/typhon/FRS_Tact/checkpoints/encoder/encoder_ckpt
   tactile_keys:
-    - observation.images.tactile_right_0
+    - observation.images.tactile_left_1
     - observation.images.tactile_right_1
   tactile_window_divisor: 4
   history_stride: 3
@@ -24,7 +22,6 @@ frs:
   reverse_solver: slerpflow
   decode_steps: 10
   decode_solver: fireflow
-  steering_protection_interval_s: null
   temporal_ensemble_coeff: null
   inactive_arm_xyz_threshold_m: null
   gripper_gain: null
@@ -46,6 +43,7 @@ connection:
   require_token: true
 
 observation:
+  task: 0
   state_action_profile: single-right-arm-7x10
   data_type: vitac
   language_prompt: Use the right hand to complete the task.
@@ -55,7 +53,6 @@ observation:
 
 control:
   control_frequency: 30.0
-  controller_frequency: 80.0
   action_horizon: 20
   steps_per_inference: 20
   inference_delay: null

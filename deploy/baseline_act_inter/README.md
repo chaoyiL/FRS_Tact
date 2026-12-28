@@ -21,11 +21,11 @@ bash deploy/baseline_act_inter/scripts/start_baseline_act_inter_bimanual.sh --ch
 
 两个入口支持 `--config`、`--check`、`--max-iterations`，最终调用 `remote_client.py`。右臂默认 task3，task4 使用 `configs/deploy_baseline_act_inter_task4.yaml`。先修改配置里的本地模型、归一化、encoder 和新版 `decoder_flow_v2/best.pt` 路径。`--check` 不连接 robot、不加载 GPU 模型、不读取 token。
 
-机器人服务仍由外部 `/home/typhon/vb3_robot_server/scripts/bimanual_baseline_pi05.sh` 提供，读取同一份 YAML。通信观察为 `vitac`，采用 `frs_steering_v1` 调度协议。
+机器人服务由 `$VB3_SERVER_ROOT/scripts/bimanual_baseline_pi05.sh` 提供，默认监听 `26421` 端口。客户端连接后发送模型维度、请求频率、动作块、语言和所需观察等推理配置；物理相机、控制器频率、标定和硬件限幅只在服务端配置。通信观察为 `vitac`，采用 `frs_steering_v1` 调度协议。
 
 ```bash
-bash /home/typhon/vb3_robot_server/scripts/bimanual_baseline_pi05.sh \
-  --config /path/to/deploy_baseline_act_inter_task3.yaml
+bash "$VB3_SERVER_ROOT/scripts/check_robot.sh" --profile pi05-baseline
+bash "$VB3_SERVER_ROOT/scripts/bimanual_baseline_pi05.sh"
 
 VB3_TOKEN_FILE=/path/to/token_list.txt \
   bash deploy/baseline_act_inter/scripts/start_baseline_act_inter_single_arm.sh --max-iterations 1

@@ -59,6 +59,8 @@ def load_config(path: Path) -> dict[str, Any]:
     for section in ("model", "connection", "control", "runtime"):
         if not isinstance(config.get(section), dict):
             raise ValueError(f"Missing config section: {section}")
+    if "controller_frequency" in config["control"]:
+        raise ValueError("control.controller_frequency is configured on the robot server")
     return config
 
 
@@ -716,7 +718,6 @@ def build_server_config(config: Mapping[str, Any], *, baseline: bool = False, de
         "data_type": "vitac",
         "language_prompt": str(config.get("task", "pick up two tubes")),
         "control_frequency": float(control.get("control_frequency", 30.0)),
-        "controller_frequency": float(control.get("controller_frequency", 80.0)),
         "single_arm_mode": False,
         "no_state_obs_mode": False,
         "steps_per_inference": 1,

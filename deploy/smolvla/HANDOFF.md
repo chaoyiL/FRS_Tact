@@ -145,7 +145,6 @@ observation:
 
 control:
   control_frequency: 20.0
-  controller_frequency: 80.0
   action_horizon: 20
   steps_per_inference: 10
 ```
@@ -178,8 +177,8 @@ control:
 当前服务端 `SmolVLAServerConfig.camera.devices` 的顺序是：
 
 ```text
-camera0 / left_hand  -> /dev/video6
-camera1 / right_hand -> /dev/video8
+camera0 / left_hand  -> /dev/video0
+camera1 / right_hand -> /dev/video2
 ```
 
 Linux 的 `/dev/video*` 编号可能因重新插拔改变，每次硬件变化后都应重新确认左右相机，不能只相信编号。
@@ -198,13 +197,7 @@ observation.images.camera1
 observation.images.camera2
 ```
 
-YAML 当前映射：
-
-```yaml
-rename_map:
-  observation.images.camera0: observation.images.camera1
-  observation.images.camera1: observation.images.camera2
-```
+客户端根据双臂模型合同固定映射：机器人 camera0 → 模型 camera1，机器人 camera1 → 模型 camera2。单右臂模型使用右腕 camera1。
 
 客户端保留机器人原始键，官方 checkpoint preprocessor 再应用 rename。不要在 `_prepare_frame()` 中提前把两个键原地覆盖，否则容易造成相机键碰撞或左右相机错位。
 
@@ -241,18 +234,7 @@ logging:
 
 ## 7. 当前夹爪 trick 的真实行为
 
-客户端 YAML 当前发送：
-
-```yaml
-gripper:
-  hysteresis_enabled: true
-  left_close_threshold: 0.09
-  left_reopen_threshold: 0.10
-  left_closed_command: 0.01
-  right_close_threshold: 0.09
-  right_reopen_threshold: 0.10
-  right_closed_command: 0.01
-```
+夹爪阈值和控制器频率由服务端 `configs/smolvla_server_config.py` 提供；客户端只发送模型推理配置。
 
 真正执行位置：
 
@@ -267,7 +249,7 @@ gripper:
 physical_command = clip((model_width - 0.050) / 1.77, 0.01, 0.04)
 ```
 
-任意一侧模型 width 第一次 `<= 0.09` 时，该侧 latch 闭合，物理命令强制为 `0.01`。
+模型 width 首次低于服务端对应侧的 close threshold 时，该侧 latch 闭合，物理命令强制为 `0.01`。
 
 当前服务端同时满足：
 
@@ -279,10 +261,10 @@ task1_sequence_enabled = False
 
 所以当前双手纯视觉运行的实际行为是：
 
-- 左右夹爪分别在第一次越过 `0.09` 后永久保持 `0.01`；
+- 左右夹爪分别在第一次越过服务端各自的 close threshold 后永久保持 `0.01`；
 - 后续模型即使预测 `>= 0.10` 也不会重新打开；
 - latch 状态直到本次环境退出并重建才复位；
-- YAML 的 reopen threshold 仍参与配置校验，但被 permanent latch 优先逻辑压住；
+- 服务端的 reopen threshold 仍参与配置校验，但被 permanent latch 优先逻辑压住；
 - 所有 `task1_*` 抬升、归位、右手预闭合和轨迹 choreography 当前均不生效。
 
 因此当前运动完全由模型直接控制，服务端只额外执行夹爪永久锁存及通用安全限制。
@@ -316,7 +298,7 @@ bash scripts/setup_env.sh --smolvla
 
 ### 8.4 client/server 配置不一致
 
-prompt、task、控制频率、horizon、steps 和夹爪阈值现在由客户端以原子 startup payload 发给纯视觉服务端。硬件和安全配置仍属于服务端。
+prompt、task、策略控制频率、horizon 和 steps 由客户端以原子 startup payload 发给纯视觉服务端。控制器频率、夹爪阈值、硬件和安全配置由服务端提供。
 
 ### 8.5 Task 1 choreography 干扰
 

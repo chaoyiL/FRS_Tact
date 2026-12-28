@@ -14,10 +14,8 @@ from typing import Any
 class GripperHysteresisConfig:
     left_close_threshold: float
     left_reopen_threshold: float
-    left_closed_command: float
     right_close_threshold: float
     right_reopen_threshold: float
-    right_closed_command: float
 
 
 @dataclass(frozen=True)
@@ -107,37 +105,33 @@ def _bounded_float(value: Any, name: str, *, minimum: float, maximum: float) -> 
 
 def parse_gripper_hysteresis_config(
     config: Mapping[str, Any],
-) -> GripperHysteresisConfig:
-    raw = _mapping(config.get("gripper"), "gripper")
+) -> GripperHysteresisConfig | None:
+    """Thresholds for task 1 VLA translation selection, independent of hardware."""
+    if parse_task_switch(config) != 1:
+        return None
+    raw = _mapping(config.get("task1"), "task1")
     values: dict[str, float] = {}
     for side in ("left", "right"):
         close_name = f"{side}_close_threshold"
         reopen_name = f"{side}_reopen_threshold"
-        closed_name = f"{side}_closed_command"
         close = _bounded_float(
             raw.get(close_name),
-            f"gripper.{close_name}",
+            f"task1.{close_name}",
             minimum=0.0,
             maximum=1.05,
         )
         reopen = _bounded_float(
             raw.get(reopen_name),
-            f"gripper.{reopen_name}",
+            f"task1.{reopen_name}",
             minimum=0.0,
             maximum=1.05,
         )
         if close >= reopen:
             raise ValueError(
-                f"gripper.{close_name} must be less than gripper.{reopen_name}"
+                f"task1.{close_name} must be less than task1.{reopen_name}"
             )
         values[close_name] = close
         values[reopen_name] = reopen
-        values[closed_name] = _bounded_float(
-            raw.get(closed_name),
-            f"gripper.{closed_name}",
-            minimum=0.01,
-            maximum=0.04,
-        )
     return GripperHysteresisConfig(**values)
 
 
@@ -202,28 +196,8 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
             minimum=0.1,
             maximum=1000.0,
         )
-        controller_frequency = _bounded_float(
-            control.get("controller_frequency"),
-            "control.controller_frequency",
-            minimum=0.1,
-            maximum=1000.0,
-        )
-        dispatch_lead_time_s = _bounded_float(
-            control.get("dispatch_lead_time_s"),
-            "control.dispatch_lead_time_s",
-            minimum=1e-6,
-            maximum=1.0,
-        )
         if control_frequency != 10.0:
             raise ValueError("Task 1 control.control_frequency must be 10.0")
-        if controller_frequency != 80.0:
-            raise ValueError("Task 1 control.controller_frequency must be 80.0")
-        if dispatch_lead_time_s != 0.04:
-            raise ValueError("Task 1 control.dispatch_lead_time_s must be 0.04")
-        if dispatch_lead_time_s < 3.0 / controller_frequency:
-            raise ValueError(
-                "control.dispatch_lead_time_s must cover three controller periods"
-            )
     steps = _integer(control.get("steps_per_inference"), "control.steps_per_inference")
     horizon = _integer(control.get("action_horizon"), "control.action_horizon")
     if steps != horizon:

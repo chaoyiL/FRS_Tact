@@ -1,26 +1,55 @@
-# Pi0.5 部署：纯视觉与 FRS
+# Pi0.5 纯视觉与 FRS 部署
 
-本目录提供纯视觉 Pi0.5、单任务 TacFRS 和四任务共享 FRS 客户端。
-TacFRS 解码器与训练共用仓库根目录的 `utils/` 模块，不导入训练入口。
-导入模块不会连接设备或触发运动。部署使用单独的 Pi0.5 环境。
+客户端从本地 YAML 加载模型，在鉴权后的 WebSocket 连接上先发送 `config`。服务端校验收到的推理参数，绑定同一连接后才初始化设备并发送预热观测。客户端完成预热后，等待操作者按 Enter 发送 START。两端都要更新到这一版协议。
 
-本目录不复制 checkpoint、token、tokenizer 缓存或机器人端文件。
-`vb3_robot_server` 需要包含与本客户端匹配的 Pi0.5/FRS profile 校验与 wire 安全适配；
-机器人端必须由操作者使用已验证的启动流程启动。
+## 右臂 Insert
 
-## 目录和模式
+在客户端仓库根目录先做离线检查。它会解析配置、打印握手字段并核对权重目录和归一化文件，不加载模型、不连接机器人。
 
-| 模式 | 配置 | 启动脚本 | 服务器协议 |
-| --- | --- | --- | --- |
-| 纯视觉 Pi0.5 | `configs/deploy_pi05.yaml` | `scripts/start_pi05.sh` | 旧版 `obs` / `action` 交换，无通用 ACK |
-| 纯视觉右手 Pi0.5 | `configs/deploy_pi05_right.yaml` | `scripts/start_pi05_right.sh` | 双臂 20D wire，客户端适配右手 7D/10D |
-| Pi0.5 + TacFRS，单右臂或双臂 | 仓库根目录 `configs/tacfrs.yaml` 的 `deploy` 段 | `scripts/start_pi05_frs.sh` | `frs_steering_v1` |
-| Pi0.5 + 四任务共享 FRS | 仓库根目录 `configs/tacfrs_shared.yaml` 的 `deploy` 段 | 同一 FRS 入口，显式指定配置 | `frs_steering_v1` |
+```bash
+cd /path/to/FRS_Tact
+bash deploy/pi05/scripts/start_pi05_insert.sh --check
+```
 
-纯视觉配置是独立的 YAML，使用 `observation.data_type: vision`。TacFRS
-使用统一 YAML 的 `deploy` 段，训练只读取 `train` 段；部署相对资产路径以该 YAML
-所在目录为基准。双臂与单右手 profile 必须使用各自匹配的 Pi0.5 checkpoint、
-归一化统计、相机映射、触觉输入和 TacFRS checkpoint。
+在机器人端检查相机画面和控制器状态，退出检查窗口释放相机后启动服务。连接后服务端就可能初始化双臂控制器，启动客户端前先确认工作空间和急停状态。
+
+```bash
+cd /path/to/vb3_robot_server
+bash scripts/check_robot.sh --profile pi05
+bash scripts/bimanual_pi05.sh --mode vision
+```
+
+另开客户端终端。若本机使用默认 openpi 缓存，可按下例指定路径。
+
+```bash
+cd /path/to/FRS_Tact
+export OPENPI_DATA_HOME="$HOME/.cache/openpi"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+bash deploy/pi05/scripts/start_pi05_insert.sh --max-iterations 1
+```
+
+确认启动日志显示 `single-right-arm-7x10`、`insert_0102_train90` 和右腕 `camera1` 后再按 Enter。一个迭代发送一整块 50 步动作，10 Hz 下约 5 秒，可能只覆盖任务的一部分。默认只运行一块，设置 `--max-iterations 0` 才会持续循环。物理接口仍是双臂，客户端抽取 20 维状态的 `[7:14]`，将 10 维右手动作补为 20 维，保留左臂姿态和实测夹爪宽度。服务端校验左臂保持条件。
+
+## 配置归属
+
+| 设置 | 修改位置 |
+| --- | --- |
+| 权重、归一化、语言提示、模型规格、`control_frequency`、预测和执行步数 | 下表对应的客户端 YAML |
+| 相机设备顺序 | 服务端 `configs/camera_config.py` 的 `CameraConfig.devices`，左 `/dev/video0`、右 `/dev/video2`。临时覆盖只在服务端连续给两次 `--cam-path`，先左后右 |
+| 采集帧率、标定、控制器频率、限幅、任务保护与夹爪 | 服务端 `configs/pi05_server_config.py` 和 `configs/pi05_frs_server_config.py` |
+| 监听地址和端口 | 服务端默认 `127.0.0.1:26421`，更改 `--port` 后客户端 `connection.port` 要相同 |
+
+物理相机由服务端输出为 `camera0` 和 `camera1`。模型输入按训练规格固定，客户端不接受相机设备映射。网络消息只包含推理协商字段，省略权重、YAML 路径、认证文件、标定和设备参数。服务端不接受 `--config`，遇到硬件字段或错误模式会拒绝握手。纯视觉按观测序号交换完整动作块，FRS 使用 `frs_steering_v1` 逐步确认。
+
+| 任务 | 客户端配置（相对仓库根目录） | 启动脚本（位于 `deploy/pi05/scripts/`） |
+| --- | --- | --- |
+| 双臂 Pick 6k | `deploy/pi05/configs/deploy_pi05.yaml` | `start_pi05.sh` |
+| 右臂 Insert 10k | `deploy/pi05/configs/deploy_pi05_insert.yaml` | `start_pi05_insert.sh` |
+| 右臂 Press 6k | `deploy/pi05/configs/deploy_pi05_right.yaml` | `start_pi05_right.sh` |
+| 单任务 TacFRS | `configs/tacfrs.yaml` 的 `deploy` 段 | `start_pi05_frs.sh` |
+| 四任务共享 FRS | `configs/tacfrs_shared.yaml` 的 `deploy` 段 | `start_pi05_frs.sh --config configs/tacfrs_shared.yaml` |
+
+资产相对路径均以 YAML 所在目录为基准。切换任务时同时匹配权重、归一化资产、语言提示和臂数。`task` 是动作处理方式，0 表示通用策略，1 和 2 分别为双臂管件和面包专项保护，不是训练任务编号。右臂模型必须用 0。纯视觉服务端默认对右臂模型关闭夹爪滞回，对双臂模型开启。需要改变时在服务端用 `--gripper-hysteresis` 或 `--no-gripper-hysteresis`。专项保护 2 要求启用滞回。
 
 ## 首次安装
 
@@ -50,93 +79,20 @@ cd /path/to/FRS_Tact/deploy/pi05 && uv sync --frozen
 `uv.lock` 安装 Pi0.5 所需的固定 JAX 依赖，同时安装本目录私有的最小推理包。
 不要在 `FRS_Tact` 根目录运行该命令或将这些依赖合并到根目录的 `.venv`。
 
-## 启动顺序
+## 手动倾转
 
-1. 在独立终端先启动并确认 `vb3_robot_server` 已就绪、地址和 token 与客户端配置
-   一致。对于 FRS，服务器必须已验证支持 `frs_steering_v1`。
-2. 在另一个终端进入 `仓库根目录`，设置认证 token。
-3. 先运行客户端 `--check`；确认 mode、config、Python 解释器和 token 来源正确。
-4. 仅在机器人、服务器协议和安全条件全部确认后，启动一个有界客户端运行。
+在机器人端运行 `bash scripts/bimanual_pi05.sh --mode vision --no-gripper-hysteresis`。倾转使用服务端随预热观测提供的左手标定矩阵，满足 `T_quest = T_ee @ C`。客户端不再配置标定，缺失矩阵或未关闭滞回时会在 START 之前报错。
 
-```bash
-cd /path/to/FRS_Tact
-export VB_ROBOT_TOKEN='...'
+独立测试用 `bash deploy/pi05/scripts/start_manual_tilt_test.sh`，只加载 [倾转配置](configs/test_manual_tilt.yaml)，不加载 Pi0.5。若要抓取后再倾转，把示例的 `manual_tilt` 段复制到双臂纯视觉配置，使用 `task: 0`，通过客户端 `--config` 指定。角度、旋转轴、持续时间与平移向量是客户端轨迹参数。`translation_in_tool_m` 与 `translation_in_base_m` 只能有一个非零。基座平移还需要 `observation.left_episode_start_pose`。
 
-# 纯视觉 Pi0.5
-bash deploy/pi05/scripts/start_pi05.sh --check
-bash deploy/pi05/scripts/start_pi05.sh --max-iterations 2
-
-# 纯视觉右手 Pi0.5（7D/10D model，20D 双臂 wire）
-bash deploy/pi05/scripts/start_pi05_right.sh --check
-bash deploy/pi05/scripts/start_pi05_right.sh --max-iterations 1
-
-# Pi0.5 + FRS：只在支持 frs_steering_v1 的真实 server 上运行
-bash deploy/pi05/scripts/start_pi05_frs.sh --check
-bash deploy/pi05/scripts/start_pi05_frs.sh --max-iterations 2
-```
-
-`--check` 不连接机器人，也不会打印 token 内容；它只显示模式、配置路径、解释器、
-入口模块和 token 来源。一次只启动一种客户端模式。
-
-## 抓取后手动倾转（纯视觉双手）
-
-默认部署配置不启用手动倾转。需要时，复制 `configs/deploy_pi05.yaml` 为单独的
-YAML，将 `configs/test_manual_tilt.yaml` 的完整 `manual_tilt` 段复制进去，并显式
-设置 `manual_tilt.enabled: true`。配置必须保持 `task: 0`、双臂 20D 和 vision 状态。
-根据现场调整转轴、角度、平移、速度和标定矩阵；服务端与客户端使用同一份 YAML：
-
-```bash
-# Terminal A: robot server
-cd /path/to/vb3_robot_server
-bash scripts/bimanual_pi05.sh --mode vision --config /path/to/pi05_manual_tilt.yaml
-
-# Terminal B: policy client
-cd /path/to/FRS_Tact
-PI05_DEPLOY_CONFIG=/path/to/pi05_manual_tilt.yaml bash deploy/pi05/scripts/start_pi05.sh --check
-PI05_DEPLOY_CONFIG=/path/to/pi05_manual_tilt.yaml bash deploy/pi05/scripts/start_pi05.sh
-```
-
-确认两端配置的 SHA256 一致。抓持后在客户端输入 `t` 并按 Enter，客户端在下一次
-观测时接管，已开始执行或推理的动作块可能先完成。接管后左末端沿配置轨迹倾转和平移，
-到位停留后继续保持，不回正、不恢复模型，重复输入 `t` 不会增加角度。输入 `q` 并按
-Enter 或 Ctrl+C 停止客户端；按键在观测或推理边界处理，不替代硬件急停。
-
-`axis_in_tool` 是接管瞬间物理左末端坐标系中的转轴，负角度反向；
-`translation_in_base_m` 是机器人基座坐标系中的米制平移，若改用工具坐标系平移，
-使用 `translation_in_tool_m`，两者不能同时非零。`quest_to_ee_matrix` 必须与服务端
-实际左手标定一致（`T_quest = T_ee @ C`）。基座平移还要求服务端在观测中提供
-`observation.left_episode_start_pose`；缺失时客户端拒绝接管。运动及停留时间按
-执行步数计算，通信和动作块间隔可能使墙钟时间更长；位置误差超限或到位超时会停止。
-
-## 独立倾转测试（不加载模型）
-
-`scripts/start_manual_tilt_test.sh` 使用 `configs/test_manual_tilt.yaml` 和
-`--manual-tilt-only`，不加载 checkpoint 或初始化 JAX。该测试配置当前为左末端 Y 轴
-60° / 5 秒，同时沿基座 −Y 平移 0.10 m，停留 2 秒，30 Hz 下每个动作块执行 5 步；
-夹爪滞回关闭，保持当前反馈宽度。运行前必须核对并按现场修改参数与标定。
-
-```bash
-# Terminal A: robot server
-cd /path/to/vb3_robot_server
-bash scripts/bimanual_pi05.sh --mode vision \
-  --config /path/to/FRS_Tact/deploy/pi05/configs/test_manual_tilt.yaml
-
-# Terminal B: standalone test client
-cd /path/to/FRS_Tact
-bash deploy/pi05/scripts/start_manual_tilt_test.sh --check
-bash deploy/pi05/scripts/start_manual_tilt_test.sh
-```
-
-确认两端配置一致后，按 Enter 发送 START，此时保持姿态；输入 `t` 并按 Enter 才开始
-轨迹，`q` 或 Ctrl+C 停止。重新启动会以当时姿态为起点，角度可能累积。先空夹爪确认
-轴向和正负方向；本迁移尚未经真机验证。
+按 Enter 启动后，独立测试保持当前姿态。输入 `t` 再按 Enter，于下一个动作块开始倾转，结束后保持终点，不自动回正或恢复模型。输入 `q` 再按 Enter 或 Ctrl+C 退出。重新启动以当前姿态为起点，角度可能累积。该轨迹只做过离线验证。
 
 ## 环境变量覆盖
 
 - `VB_ROBOT_TOKEN`：优先使用的机器人认证 token；绝不提交或打印它。
 - `VB3_TOKEN_FILE`：未设置 `VB_ROBOT_TOKEN` 时读取的 token 文件，默认
-  `/home/typhon/vb3_robot_server/token_list.txt`。
-- `PI05_DEPLOY_CONFIG`：两个模式都使用的最高优先级 YAML 覆盖。
+  客户端仓库同级的 `vb3_robot_server/token_list.txt`。
+- `PI05_DEPLOY_CONFIG`：可覆盖默认 YAML。显式传入的 `--config` 优先。
 - `PI05_FRS_DEPLOY_CONFIG`：仅 FRS 启动脚本的兼容性覆盖；优先级低于
   `PI05_DEPLOY_CONFIG`。
 - `PI05_PYTHON` / `PI05_FRS_PYTHON`：分别覆盖纯视觉 / FRS 的 Python 解释器。
@@ -163,65 +119,6 @@ TacFRS 启动脚本从仓库根目录运行，相对日志目录位于仓库根�
 纯视觉示例路径在 `configs/deploy_pi05*.yaml` 中；TacFRS 路径在统一 YAML 的 `deploy` 段中。请按实际部署环境改写。
 本目录不提供 FRS 训练、cache 准备或 encoder 训练入口；这些工作应使用
 `FRS_Tact` 根目录对应的独立工程与工作流。
-
-## 协议与 dry-run 边界
-
-纯视觉路径与旧版 ManiSkill-vitac 部署保持一致：发送完整 action chunk 后直接等待
-下一帧观测，不消费通用 `action_ack`。如果你的旧版
-`vb3_robot_server` 提供 `bimanual_smolvla.sh --dry-run`，它只能覆盖这条 legacy
-纯视觉 `obs` / `action` 流程：
-
-```bash
-# Terminal A：legacy 纯视觉 dry-run（仅当该 server revision 提供此脚本）
-cd /home/typhon/vb3_robot_server
-bash scripts/bimanual_smolvla.sh --dry-run
-
-# Terminal B：本目录的纯视觉客户端
-cd /path/to/FRS_Tact
-export VB_ROBOT_TOKEN='...'
-bash deploy/pi05/scripts/start_pi05.sh --max-iterations 2
-```
-
-该 dry-run **不实现** `frs_steering_v1`，因此不存在可信的 FRS 硬件外 dry-run。
-它不能用来验证 FRS 客户端，也不能替代真实服务器协议协商。
-
-## 硬件安全
-
-`--check` 和纯视觉 dry-run 都不是 FRS 机器人验证。开始真实 FRS 运行前，必须确认：
-
-1. 已连接的真实 `vb3_robot_server` 明确协商为 `frs_steering_v1`；
-2. checkpoint、norm stats、FRS checkpoint 和 tactile encoder 路径与任务匹配；
-3. 只启动一个客户端，并使用小的 `--max-iterations`；
-4. 受训操作员全程在场，急停可立即使用。
-
-若发生断连、意外观测或动作错误，立即停止客户端并重新检查服务器和机器人状态；
-客户端不会自动重连。
-
-## 纯视觉右手 Pi0.5
-
-右手模式复用 DECO 的状态/动作适配策略：`vb3_robot_server` 仍以双臂模式发布 20D
-state、接收 20D action。客户端取 state 的 `[7:14]` 作为右手 7D 输入，并且只把真实
-右腕 `camera1` 映射到模型的 `right_wrist_0_rgb`；不会创建或传入左腕黑图 token。
-模型产生的 10D action 放入 wire action 的右手块；左手块使用零平移、单位
-Rotation6D 和当前左夹爪宽度保持。
-
-服务端与客户端必须显式使用同一份右手 YAML：
-
-```bash
-# Terminal A: robot server
-cd /home/typhon/vb3_robot_server
-bash scripts/bimanual_pi05.sh --mode vision \
-  --config /path/to/FRS_Tact/deploy/pi05/configs/deploy_pi05_right.yaml
-
-# Terminal B: policy client
-cd /path/to/FRS_Tact
-bash deploy/pi05/scripts/start_pi05_right.sh --check
-bash deploy/pi05/scripts/start_pi05_right.sh --max-iterations 1
-```
-
-两端会打印同一 YAML 的 SHA256；发送 START 前必须确认完全一致。不要给该模式启用
-现有 `single_arm_mode=True` 的机器人底层路径：那条旧路径表示物理左臂。右手模型的
-单臂语义只存在于客户端，服务端硬件和安全校验仍是双臂模式。
 
 ## 四任务共享 FRS
 
@@ -257,24 +154,11 @@ TR-07 用执行时刻的触觉历史和状态更新预测，只取本次请求�
 投影给右手模型，再把 10D 右手动作扩展为 20D wire 动作；左臂保持当前姿态和夹爪
 宽度。服务端仍以双臂模式运行机器人，不要启用旧的物理 `single_arm_mode=True` 路径。
 
-`deploy.task: 0` 是通用行为，`task: 1` 启用双臂管件任务的夹爪锁存和平移保护，
-并要求配置与服务端使用匹配的控制频率和任务参数。两种任务都按 checkpoint 对应
-的 TR 规格处理动作。服务端须支持 `frs_steering_v1` 且能从统一 YAML 读取
-`deploy` 段，两端必须使用同一文件，并在发送 START 前核对打印的 SHA256。
+FRS 服务端用 `bash scripts/bimanual_pi05.sh --mode frs`。单任务需要先准备所选 TR 解码器，四任务共享 Insert 使用独立权重。示例命令如下。
 
 ```bash
-# Terminal A: robot server（服务端需支持统一 YAML 的 deploy 段）
-cd /home/typhon/vb3_robot_server
-bash scripts/bimanual_pi05.sh --mode frs \
-  --config /path/to/FRS_Tact/configs/tacfrs.yaml
-
-# Terminal B: policy client（先检查，再只运行一个 chunk）
-cd /path/to/FRS_Tact
-bash deploy/pi05/scripts/start_pi05_frs.sh --check
-bash deploy/pi05/scripts/start_pi05_frs.sh --max-iterations 1
+bash deploy/pi05/scripts/start_pi05_frs.sh --config configs/tacfrs_shared.yaml --check
+bash deploy/pi05/scripts/start_pi05_frs.sh --config configs/tacfrs_shared.yaml --max-iterations 1
 ```
 
-`PI05_DEPLOY_CONFIG` 或 `PI05_FRS_DEPLOY_CONFIG` 可覆盖默认 YAML，文件必须采用
-同样的 `train` / `deploy` 结构。旧的 `start_pi05_right_frs.sh` 和
-`start_pi05_right_frs_v3.sh` 已停用；请设置统一配置中的臂数并使用统一入口，
-避免旧脚本启动错误的臂配置。
+FRS 只支持 `task: 0` 或双臂 `task: 1`。后者在客户端 `task1` 设置推理增益和 VLA 平移选择阈值 `left_close_threshold`、`left_reopen_threshold`、`right_close_threshold`、`right_reopen_threshold`。夹爪实际闭合命令、硬件阈值、调度提前量和 FRS 保护间隔 `steering_protection_interval_s` 由服务端管理。默认保护间隔为一个动作周期。旧的 `start_pi05_right_frs.sh` 和 `start_pi05_right_frs_v3.sh` 已停用。

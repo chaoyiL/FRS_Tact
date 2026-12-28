@@ -7,9 +7,6 @@ seed: 0
 jit: true
 num_steps: null
 checkpoint_contract: {}
-rename_map:
-  observation.images.camera0: observation.images.camera1
-  observation.images.camera1: observation.images.camera2
 
 direct_decoder:
   bundle: /home/typhon/FRS_Tact/checkpoints/ablation
@@ -29,6 +26,7 @@ connection:
   require_token: true
 
 observation:
+  task: 0
   data_type: vitac
   language_prompt: Use the left hand to pick up the green tube, and then use the right hand to pick up the blue tube.
   single_arm_mode: false
@@ -36,7 +34,6 @@ observation:
 
 control:
   control_frequency: 20.0
-  controller_frequency: 80.0
   action_horizon: 20
   # Negotiate the complete indexed chunk; each request still executes one action.
   steps_per_inference: 20

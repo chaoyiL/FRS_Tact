@@ -105,8 +105,7 @@ def print_startup_summary(
     print(
         "[startup] inference "
         f"seed={int(config.get('seed', 0))} sample_steps={int(config.get('num_steps', 10))} "
-        f"control_hz={float(control['control_frequency']):g} "
-        f"controller_hz={float(control['controller_frequency']):g}"
+        f"control_hz={float(control['control_frequency']):g}"
     )
     print(f"[startup] cameras={cameras}")
     print(f"[startup] jax_backend={backend} devices=[{device_text}]")
@@ -123,12 +122,9 @@ def print_startup_summary(
             task1 = section(config, "task1")
             print(
                 "[startup] task1 "
-                f"dispatch_lead_s={float(control['dispatch_lead_time_s']):g} "
                 f"approach_gain={float(task1['approach_translation_gain']):g} "
                 f"right_approach_gain={float(task1['right_approach_translation_gain']):g} "
                 f"translation_gain={float(task1['translation_gain']):g} "
-                f"left_min_lift_m={float(task1['left_min_lift_height_m']):g} "
-                f"right_preclose_forward_m={float(task1['right_preclose_forward_m']):g}"
             )
         print(f"[startup] frs_checkpoint={frs['checkpoint']}")
         print(f"[startup] tactile_encoder={frs['tactile_encoder_checkpoint']}")
@@ -215,7 +211,7 @@ def validate_common_config(config: Mapping[str, Any]) -> None:
         required(connection, key, "connection")
     for key in ("data_type", "language_prompt", "single_arm_mode", "no_state_obs_mode"):
         required(observation, key, "observation")
-    for key in ("control_frequency", "controller_frequency", "action_horizon", "steps_per_inference"):
+    for key in ("control_frequency", "action_horizon", "steps_per_inference"):
         required(control, key, "control")
 
     _as_bool(norm_stats["use_quantile_norm"], "norm_stats.use_quantile_norm")
@@ -266,6 +262,8 @@ def validate_common_config(config: Mapping[str, Any]) -> None:
             "must expose only the real right-wrist camera"
         )
     action_dim = _as_int(model["action_dim"], "model.action_dim")
+    if action_dim < profile["robot_action_dim"]:
+        raise ValueError("model.action_dim must cover model.robot_action_dim")
     if action_dim not in _SUPPORTED_MODEL_ACTION_DIMS:
         supported = ", ".join(
             str(value) for value in sorted(_SUPPORTED_MODEL_ACTION_DIMS)
@@ -287,24 +285,29 @@ def validate_common_config(config: Mapping[str, Any]) -> None:
     if model["empty_cameras"] != _EMPTY_CAMERAS_CONTRACT:
         raise ValueError("model.empty_cameras must be empty for this Pi0.5 deployment")
 
-    horizon = _ACTION_HORIZON
+    horizon = _as_int(model["action_horizon"], "model.action_horizon")
+    if horizon != _ACTION_HORIZON:
+        raise ValueError(f"model.action_horizon must be {_ACTION_HORIZON}")
     if _as_int(control["action_horizon"], "control.action_horizon") != horizon:
         raise ValueError("model/control action_horizon values must match")
     steps = _as_int(control["steps_per_inference"], "control.steps_per_inference")
     if not 1 <= steps <= horizon:
         raise ValueError("control.steps_per_inference must be within [1, action_horizon]")
-    if min(
-        _as_float(control["control_frequency"], "control.control_frequency"),
-        _as_float(control["controller_frequency"], "control.controller_frequency"),
-    ) <= 0:
-        raise ValueError("control frequencies must be positive")
+    if _as_float(control["control_frequency"], "control.control_frequency") <= 0:
+        raise ValueError("control_frequency must be positive")
+    task = _as_int(config.get("task", 0), "task")
+    if task not in (0, 1, 2) or (single_arm_mode and task != 0):
+        raise ValueError("task must be 0 for right-arm profiles, or 0, 1, 2 for dual-arm")
+    if not isinstance(observation["language_prompt"], str) or not observation["language_prompt"].strip():
+        raise ValueError("observation.language_prompt must be a non-empty string")
     if _as_int(runtime.get("warmup_runs", 1), "runtime.warmup_runs") != 1:
         raise ValueError("runtime.warmup_runs must be 1 for ManiSkill RNG parity")
     if _as_int(runtime.get("max_iterations", 0), "runtime.max_iterations") < 0:
         raise ValueError("runtime.max_iterations must be non-negative")
     if _as_float(connection["action_ack_timeout_s"], "connection.action_ack_timeout_s") <= 0:
         raise ValueError("connection.action_ack_timeout_s must be positive")
-    _as_int(connection["port"], "connection.port")
+    if not 1 <= _as_int(connection["port"], "connection.port") <= 65535:
+        raise ValueError("connection.port must be in [1, 65535]")
     for key, default in (
         ("retry_interval_s", 1.0),
         ("ping_interval_s", 20.0),
@@ -334,10 +337,25 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
     payload = yaml.safe_load(payload) or {}
     if not isinstance(payload, dict):
         raise ValueError("config root must be a mapping")
+    config = dict(section(payload, "deploy")) if mode == "frs" else payload
+    model = dict(section(config, "model"))
+    server_fields = (
+        {"camera", "camera_map", "cam_path", "gripper", "task2", "server", "controller_frequency"} & config.keys()
+        | {"camera_map", "cam_path"} & model.keys()
+        | {"controller_frequency", "max_consecutive_unsafe_chunks", "dispatch_lead_time_s"}
+        & section(config, "control").keys()
+    )
+    if "manual_tilt" in config and "quest_to_ee_matrix" in section(config, "manual_tilt"):
+        server_fields.add("manual_tilt.quest_to_ee_matrix")
+    if mode == "frs" and "steering_protection_interval_s" in section(config, "frs"):
+        server_fields.add("frs.steering_protection_interval_s")
+    if mode == "pi05" and "task1" in config:
+        server_fields.add("task1")
+    if server_fields:
+        raise ValueError(f"hardware fields belong to the robot server: {sorted(server_fields)}")
     if mode == "frs":
         from .frs_spec import deployment_spec
 
-        config = dict(section(payload, "deploy"))
         spec = deployment_spec(config)
         config["model"] = spec.model_config(section(config, "model"))
         config["observation"] = {
@@ -351,7 +369,9 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
             frs.pop("temporal_ensemble_coeff", None)
         config["frs"] = frs
     else:
-        config = payload
+        profile = model.get("state_action_profile", DUAL_ARM_PROFILE)
+        model["camera_map"] = dict(_CAMERA_MAP_CONTRACTS.get(profile, {}))
+        config["model"] = model
     observation = section(config, "observation")
     if observation.get("data_type") != expected_data_type:
         raise ValueError(
@@ -363,7 +383,7 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
         if section(config, "runtime").get("auto_start", False):
             raise ValueError(
                 "FRS runtime.auto_start must be false so the operator can verify "
-                "the shared YAML SHA256 before START"
+                "the selected policy before START"
             )
         section(config, "frs")
         _validate_frs_config_section(config)
@@ -449,59 +469,31 @@ def prepare_observation(
     return prepared
 
 
-def make_server_config(
-    config: Mapping[str, Any], *, mode: DeploymentMode, frs_runtime: Any | None = None
-) -> dict[str, Any]:
-    """Build the robot-server config for the selected pi0.5 deployment mode."""
-    expected_data_type = _mode_data_type(mode)
+def make_server_config(config: Mapping[str, Any], *, mode: DeploymentMode) -> dict[str, Any]:
+    """Send only the inference contract. Keep paths, credentials and devices local."""
+    model = section(config, "model")
     observation = section(config, "observation")
     control = section(config, "control")
-    if observation.get("data_type") != expected_data_type:
-        raise ValueError(f"observation.data_type must be {expected_data_type!r} for {mode}")
-    model_value = config.get("model")
-    profile_name = (
-        DUAL_ARM_PROFILE
-        if model_value is None
-        else str(section(config, "model").get("state_action_profile", DUAL_ARM_PROFILE))
-    )
-    configured_single_arm_mode = _as_bool(
-        observation["single_arm_mode"], "observation.single_arm_mode"
-    )
-    wire_single_arm_mode = (
-        False
-        if profile_name == SINGLE_RIGHT_ARM_PROFILE
-        else configured_single_arm_mode
-    )
+    if observation["data_type"] != _mode_data_type(mode):
+        raise ValueError(f"observation.data_type does not match {mode}")
     result = {
         "data_type": observation["data_type"],
         "language_prompt": observation["language_prompt"],
-        "control_frequency": _as_float(
-            control["control_frequency"], "control.control_frequency"
-        ),
-        "controller_frequency": _as_float(
-            control["controller_frequency"], "control.controller_frequency"
-        ),
-        "single_arm_mode": wire_single_arm_mode,
-        "no_state_obs_mode": _as_bool(
-            observation["no_state_obs_mode"], "observation.no_state_obs_mode"
-        ),
-        "steps_per_inference": _as_int(
-            control["steps_per_inference"], "control.steps_per_inference"
-        ),
-        "action_horizon": _as_int(control["action_horizon"], "control.action_horizon"),
-        "observation_profile": (
-            PI05_OBSERVATION_PROFILE
-            if mode == "pi05"
-            else PI05_VITAC_OBSERVATION_PROFILE
-        ),
+        "state_action_profile": model.get("state_action_profile", DUAL_ARM_PROFILE),
+        "model_state_dim": model["state_dim"],
+        "model_action_dim": model["action_dim"],
+        "robot_action_dim": model["robot_action_dim"],
+        "task": config.get("task", 0),
+        "control_frequency": _as_float(control["control_frequency"], "control.control_frequency"),
+        "steps_per_inference": control["steps_per_inference"],
+        "action_horizon": control["action_horizon"],
+        "observation_profile": PI05_OBSERVATION_PROFILE if mode == "pi05" else PI05_VITAC_OBSERVATION_PROFILE,
     }
     if mode == "frs":
-        if frs_runtime is None:
-            raise ValueError("frs_runtime is required for FRS server config")
+        frs = section(config, "frs")
         result.update(
             execution_protocol="frs_steering_v1",
-            steering_protection_interval_s=frs_runtime.config.steering_protection_interval_s,
-            frs_tactile_keys=list(frs_runtime.tactile_keys),
+            frs_tactile_keys=list(frs["tactile_keys"]),
         )
     return result
 

@@ -59,13 +59,13 @@ bash deploy/vlatouch/scripts/start_two_tubes.sh --check
 机器人端使用已有 `~/vb3_robot_server` 环境，在运行机器人服务器的机器执行：
 
 ```bash
-cd /path/to/FRS_Tact
-bash deploy/vlatouch/scripts/start_server.sh
+cd /path/to/vb3_robot_server
+bash scripts/bimanual_vlatouch.sh
 ```
 
-这个入口复用现有 DECO tactile 服务器配置和硬件标定，并将每次执行步数设为 8；原 DECO Stage2 的 32 步配置不能直接代替。等待动作的超时为 180 秒，覆盖规划重试和推理时间；可用 `--action-timeout-s` 调整。它使用服务器现有 token 文件；可传入 `--token-file /path/to/tokens.txt`。`VB3_SERVER_ROOT` / `VB3_SERVER_PYTHON` 可覆盖服务器位置和环境。
+这个入口使用服务端 VLA-Touch 硬件配置和标定；推理频率、动作长度与每次执行步数由客户端发送。等待动作的超时为 180 秒，覆盖规划重试和推理时间；可用 `--action-timeout-s` 调整。它使用服务器现有 token 文件；可传入 `--token-file /path/to/tokens.txt`。`VB3_SERVER_PYTHON` 可覆盖服务器环境。客户端仓库的 `deploy/vlatouch/scripts/start_server.sh` 也可通过 `VB3_SERVER_ROOT` 指向服务端入口。
 
-相机顺序在 VLA-Touch 专用服务端配置中固定为：左侧 `camera0 = /dev/video2`，右侧 `camera1 = /dev/video0`。按上面的入口启动即可。该入口使用 `bimanual_smolvla_online.py` 的整块动作协议；`bimanual_pi05_frs_online.py` 使用逐步 FRS 协议，不能与本客户端混用。客户端 START 会回传预热观察序号，并在收到下一帧观察后生成动作。
+相机顺序在 VLA-Touch 专用服务端配置中固定为：左侧 `camera0 = /dev/video0`，右侧 `camera1 = /dev/video2`。按上面的入口启动即可。该入口使用 `bimanual_smolvla_online.py` 的整块动作协议；`bimanual_pi05_frs_online.py` 使用逐步 FRS 协议，不能与本客户端混用。客户端 START 会回传预热观察序号，并在收到下一帧观察后生成动作。
 
 在客户端终端设置密钥，机器人 token 应是服务器允许的同一个值：
 

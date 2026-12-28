@@ -35,11 +35,10 @@ export VB_ROBOT_TOKEN='<与机器人服务器相同的 token>'
 bash deploy/RDP/scripts/start_pick_tube_rdp_client.sh
 ```
 
-上真机前至少完成以下检查。命令需要本地保留的 `tests/` 目录。
+从仓库根目录运行客户端配置合同测试（不连接机器人）：
 
 ```bash
-cd deploy/RDP
-.venv/bin/python -m pytest -q tests/test_pick_tube_rdp_deploy.py
+deploy/RDP/.venv/bin/python -m unittest discover -s tests/rdp -p 'test_*.py' -t .
 ```
 
 默认 `artifact_verification: legacy-compatible` 是为当前已验证旧 checkpoint 对准备；

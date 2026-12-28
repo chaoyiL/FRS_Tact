@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DEPLOY_ROOT="${ROOT}/deploy/pi05"
 MODE="frs"
 CONFIG=""
-TOKEN_FILE="${VB3_TOKEN_FILE:-/home/typhon/vb3_robot_server/token_list.txt}"
+TOKEN_FILE="${VB3_TOKEN_FILE:-${ROOT}/../vb3_robot_server/token_list.txt}"
 CHECK_ONLY=false
 MANUAL_TILT_ONLY=false
 MAX_ITERATIONS=""
@@ -86,7 +86,9 @@ if [[ -z "${VB_ROBOT_TOKEN:-}" ]]; then
         exit 2
     }
     while IFS= read -r candidate || [[ -n "${candidate}" ]]; do
-        if [[ -n "${candidate}" ]]; then
+        candidate="${candidate#"${candidate%%[![:space:]]*}"}"
+        candidate="${candidate%"${candidate##*[![:space:]]}"}"
+        if [[ -n "${candidate}" && "${candidate}" != \#* ]]; then
             export VB_ROBOT_TOKEN="${candidate}"
             break
         fi
@@ -96,16 +98,23 @@ if [[ -z "${VB_ROBOT_TOKEN:-}" ]]; then
 fi
 
 if [[ "${CHECK_ONLY}" == true ]]; then
-    if [[ "${MODE}" == "frs" ]]; then
-        PYTHONSAFEPATH=1 PYTHONPATH="${DEPLOY_ROOT}/src:${ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
-            "${PYTHON_BIN}" -c '
+    PYTHONSAFEPATH=1 PYTHONPATH="${DEPLOY_ROOT}/src:${ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
+        "${PYTHON_BIN}" -c '
 from pathlib import Path
 import sys
-from deploy.pi05.deployment import load_deployment_config
-from deploy.pi05.frs_spec import deployment_spec
-print(deployment_spec(load_deployment_config(Path(sys.argv[1]), "frs")))
-' "${CONFIG}"
-    fi
+from deploy.pi05.deployment import load_deployment_config, make_server_config
+path, mode = Path(sys.argv[1]).resolve(), sys.argv[2]
+config = load_deployment_config(path, mode)
+print(make_server_config(config, mode=mode))
+if sys.argv[3] != "true":
+    stats = config["norm_stats"]
+    assets = [Path(config["checkpoint"]) / "params", Path(stats["dir"]) / stats["asset_id"] / "norm_stats.json"]
+    if mode == "frs":
+        assets.extend(Path(config["frs"][key]) for key in ("checkpoint", "tactile_encoder_checkpoint"))
+    for asset in assets:
+        if not (path.parent / asset).exists():
+            raise SystemExit(f"Missing deployment asset: {path.parent / asset}")
+' "${CONFIG}" "${MODE}" "${MANUAL_TILT_ONLY}"
     echo "mode=${MODE}"
     echo "config=${CONFIG}"
     echo "token_source=${token_source}"

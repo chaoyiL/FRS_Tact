@@ -24,3 +24,5 @@ bash deploy/smolvla/scripts/start_smolvla_frs.sh --check
 
 需要限制循环次数时，可直接追加 `--max-iterations N`。底层
 `scripts/start_remote_client.sh` 仍接受显式 `--config`，供内部调试使用。
+
+策略控制频率和动作窗口由客户端发送。控制器频率、相机设备、夹爪阈值及硬件限幅由机器人服务端配置，客户端 YAML 不包含这些硬件参数。右臂 FRS 模型必须使用右腕 `camera1` 和右手两路触觉 `tactile_left_1`、`tactile_right_1`，对应训练权重也必须采用相同的输入顺序；旧跨臂输入权重不能只改映射后使用。

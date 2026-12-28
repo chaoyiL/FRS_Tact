@@ -1,7 +1,8 @@
 # Pick-tube RDP 真机部署
 
 本部署复用 `vb3_robot_server-main` 已有的相机、机器人控制和 WebSocket
-bridge。RDP 只运行在策略机上；机器人机继续运行原服务器进程。
+bridge。RDP 只运行在策略机上；机器人机继续运行原服务器进程。相机默认设备与两端
+配置职责见 [baseline 部署说明](DEPLOY_RDP_BASELINE.md#两端执行协议)。
 
 当前桥接协议为 **`rdp_step_v3`**，策略端与机器人端必须一起更新。0902 单右臂配置由
 `scripts/start_pick_tube_rdp_right.sh` 选择；通用 client launcher 默认仍是双臂配置。
@@ -151,8 +152,8 @@ RDP_DEPLOY_CONFIG=/absolute/path/to/deploy.yaml \
 ## 5. 上真机前检查
 
 ```bash
-# 策略端，需保留本地 tests/ 目录
-.venv/bin/python -m pytest -q tests/test_pick_tube_rdp_deploy.py
+# 策略端，从 FRS_Tact 仓库根目录运行
+deploy/RDP/.venv/bin/python -m unittest discover -s tests/rdp -p 'test_*.py' -t .
 
 # 机器人服务器端；PYTHON 可换成其可用的测试环境
 PYTHON=/path/to/python

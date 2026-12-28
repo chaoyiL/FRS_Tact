@@ -93,8 +93,6 @@ def validate_config(config, contract):
     hz = positive_number(ctrl.get("control_frequency"), "control.control_frequency")
     if not math.isclose(hz, contract["fps"], abs_tol=1e-6):
         raise ValueError("Control frequency differs from the trained fps")
-    if positive_number(ctrl.get("controller_frequency"), "control.controller_frequency") < hz:
-        raise ValueError("Controller frequency cannot be lower than control frequency")
     connection = section(config, "connection")
     if not str(connection.get("address", "")).strip():
         raise ValueError("connection.address is required")
@@ -124,16 +122,19 @@ def resolve_token(connection):
     return token or None
 
 
-def make_server_config(config):
+def make_server_config(config, contract):
     obs, ctrl = section(config, "observation"), section(config, "control")
-    return {
+    payload = {
         "task": 0, "data_type": "vitac", "observation_profile": "deco_vitac_224",
         "language_prompt": obs["language_prompt"], "single_arm_mode": False,
         "no_state_obs_mode": False, "control_frequency": float(ctrl["control_frequency"]),
-        "controller_frequency": float(ctrl["controller_frequency"]),
         "steps_per_inference": int(ctrl["steps_per_inference"]),
         "action_horizon": int(ctrl["action_horizon"]),
     }
+    if contract["state_action_profile"] == "single-right-arm-7x10":
+        payload["state_action_profile"] = "single-right-arm-7x10"
+        payload["controlled_arm"] = "right"
+    return payload
 
 
 def missing_assets(config, contract=None):

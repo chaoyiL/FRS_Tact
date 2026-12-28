@@ -5,7 +5,6 @@ checkpoint: /home/typhon/FRS_Tact/checkpoints/model/smolvla_press_0903_2w
 revision: null
 allow_download: false
 device: cuda
-rename_map: {}
 
 connection:
   address: 127.0.0.1
@@ -31,20 +30,8 @@ observation:
 
 control:
   control_frequency: 20.0
-  controller_frequency: 80.0
   action_horizon: 50
   steps_per_inference: 50
-
-# The robot bridge remains bimanual. Disable hysteresis so the right-hand model
-# controls its gripper directly while the projected left-hand command holds.
-gripper:
-  hysteresis_enabled: false
-  left_close_threshold: 0.09
-  left_reopen_threshold: 0.10
-  left_closed_command: 0.01
-  right_close_threshold: 0.09
-  right_reopen_threshold: 0.10
-  right_closed_command: 0.01
 
 runtime:
   auto_start: false

@@ -100,7 +100,13 @@ class SourceConfig:
     model_action_dim: int
     paligemma_variant: str
     action_expert_variant: str
-    camera_map: dict[str, str]
+
+    @property
+    def camera_map(self) -> dict[str, str]:
+        """Fixed model slots for the right-arm or bimanual profile."""
+        if self.action_dim == 10:
+            return {"right_wrist_0_rgb": _CAMERA_MAP["right_wrist_0_rgb"]}
+        return dict(_CAMERA_MAP)
 
 
 @dataclass(frozen=True)
@@ -164,7 +170,6 @@ class ObservationConfig:
 @dataclass(frozen=True)
 class ControlConfig:
     control_frequency: float
-    controller_frequency: float
     action_horizon: int
     steps_per_inference: int
     max_normalized_action_abs: float
@@ -206,7 +211,8 @@ class DeploymentConfig:
 
 
 def _source(raw: Mapping[str, Any]) -> SourceConfig:
-    camera_map = _mapping(_required(raw, "camera_map", "source"), "source.camera_map")
+    if "camera_map" in raw:
+        raise ValueError("source.camera_map is fixed by the model profile")
     result = SourceConfig(
         checkpoint=_path(_required(raw, "checkpoint", "source"), "source.checkpoint"),
         seed=_integer(_required(raw, "seed", "source"), "source.seed"),
@@ -217,7 +223,6 @@ def _source(raw: Mapping[str, Any]) -> SourceConfig:
         model_action_dim=_positive(_required(raw, "model_action_dim", "source"), "source.model_action_dim"),
         paligemma_variant=_string(_required(raw, "paligemma_variant", "source"), "source.paligemma_variant"),
         action_expert_variant=_string(_required(raw, "action_expert_variant", "source"), "source.action_expert_variant"),
-        camera_map={_string(k, "source.camera_map key"): _string(v, "source.camera_map value") for k, v in camera_map.items()},
     )
     if result.action_horizon != 50 or (result.action_dim, result.state_dim) not in ((10, 7), (20, 20)):
         raise ValueError("source must use horizon=50 and action/state dimensions 10/7 or 20/20.")
@@ -225,8 +230,6 @@ def _source(raw: Mapping[str, Any]) -> SourceConfig:
         raise ValueError("source.model_action_dim cannot be narrower than source.action_dim.")
     if result.seed != 0 or result.sample_steps != 10:
         raise ValueError("source seed/sample_steps must be 0/10.")
-    if not result.camera_map or set(result.camera_map) - {"base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb"}:
-        raise ValueError("source.camera_map must use valid Pi0.5 visual camera slots.")
     return result
 
 
@@ -240,6 +243,8 @@ def _keys(value: object, name: str) -> tuple[str, ...]:
 
 
 def _from_mapping(raw: Mapping[str, Any], config_path: Path) -> DeploymentConfig:
+    if isinstance(raw.get("model"), Mapping) and "camera_map" in raw["model"]:
+        raise ValueError("model.camera_map is fixed by the model profile")
     config_path = config_path.expanduser().resolve()
     base = config_path.parent
     source = _source(_mapping(_required(raw, "source", "configuration"), "source"))
@@ -260,7 +265,9 @@ def _from_mapping(raw: Mapping[str, Any], config_path: Path) -> DeploymentConfig
     decoder = DirectDecoderDeploymentConfig(_path(_required(decoder_raw, "checkpoint", "direct_decoder"), "direct_decoder.checkpoint"), _string(decoder_raw.get("device", "cpu"), "direct_decoder.device"), _positive(_required(decoder_raw, "action_horizon", "direct_decoder"), "direct_decoder.action_horizon"), _positive(_required(decoder_raw, "action_dim", "direct_decoder"), "direct_decoder.action_dim"), _positive(_required(decoder_raw, "tactile_dim", "direct_decoder"), "direct_decoder.tactile_dim"), _positive(_required(decoder_raw, "d_model", "direct_decoder"), "direct_decoder.d_model"), _positive(_required(decoder_raw, "nhead", "direct_decoder"), "direct_decoder.nhead"), _positive(_required(decoder_raw, "num_layers", "direct_decoder"), "direct_decoder.num_layers"), _positive(_required(decoder_raw, "dim_feedforward", "direct_decoder"), "direct_decoder.dim_feedforward"), _number(_required(decoder_raw, "dropout", "direct_decoder"), "direct_decoder.dropout"), _keys(_required(decoder_raw, "tactile_keys", "direct_decoder"), "direct_decoder.tactile_keys"))
     connection = ConnectionConfig(_string(_required(connection_raw, "address", "connection"), "connection.address"), _positive(_required(connection_raw, "port", "connection"), "connection.port"), _positive_number(connection_raw.get("retry_interval_s", 1.0), "connection.retry_interval_s"), _positive_number(connection_raw.get("ping_interval_s", 20.0), "connection.ping_interval_s"), _positive_number(connection_raw.get("ping_timeout_s", 20.0), "connection.ping_timeout_s"), _positive_number(connection_raw.get("observation_timeout_s", 30.0), "connection.observation_timeout_s"), _positive_number(_required(connection_raw, "action_ack_timeout_s", "connection"), "connection.action_ack_timeout_s"), None if connection_raw.get("token") is None else _string(connection_raw["token"], "connection.token"), _string(connection_raw.get("token_env", "VB_ROBOT_TOKEN"), "connection.token_env"), _boolean(connection_raw.get("require_token", False), "connection.require_token"))
     observation = ObservationConfig(_string(_required(observation_raw, "data_type", "observation"), "observation.data_type"), _string(_required(observation_raw, "language_prompt", "observation"), "observation.language_prompt"), _boolean(_required(observation_raw, "single_arm_mode", "observation"), "observation.single_arm_mode"), _boolean(_required(observation_raw, "no_state_obs_mode", "observation"), "observation.no_state_obs_mode"))
-    control = ControlConfig(_positive_number(_required(control_raw, "control_frequency", "control"), "control.control_frequency"), _positive_number(_required(control_raw, "controller_frequency", "control"), "control.controller_frequency"), _positive(_required(control_raw, "action_horizon", "control"), "control.action_horizon"), _positive(_required(control_raw, "steps_per_inference", "control"), "control.steps_per_inference"), _positive_number(_required(control_raw, "max_normalized_action_abs", "control"), "control.max_normalized_action_abs"), _positive_number(_required(control_raw, "max_normalized_delta_rms", "control"), "control.max_normalized_delta_rms"))
+    if "server" in raw or "controller_frequency" in control_raw:
+        raise ValueError("server hardware settings belong in the robot server configuration")
+    control = ControlConfig(_positive_number(_required(control_raw, "control_frequency", "control"), "control.control_frequency"), _positive(_required(control_raw, "action_horizon", "control"), "control.action_horizon"), _positive(_required(control_raw, "steps_per_inference", "control"), "control.steps_per_inference"), _positive_number(_required(control_raw, "max_normalized_action_abs", "control"), "control.max_normalized_action_abs"), _positive_number(_required(control_raw, "max_normalized_delta_rms", "control"), "control.max_normalized_delta_rms"))
     runtime = RuntimeConfig(_boolean(runtime_raw.get("auto_start", False), "runtime.auto_start"), _positive(runtime_raw.get("warmup_runs", 1), "runtime.warmup_runs"), _integer(runtime_raw.get("max_iterations", 0), "runtime.max_iterations"))
     logging = LoggingConfig(_boolean(logging_raw.get("save_observations", False), "logging.save_observations"), _path(logging_raw.get("output_dir", "outputs/pi05_direct"), "logging.output_dir"), _positive(logging_raw.get("save_every", 1), "logging.save_every"), _positive(logging_raw.get("queue_size", 32), "logging.queue_size"))
     if tactile.embedding_dim != 512:
@@ -303,15 +310,11 @@ def make_server_config(config: DeploymentConfig) -> dict[str, Any]:
         "data_type": config.observation.data_type,
         "language_prompt": config.observation.language_prompt,
         "control_frequency": config.control.control_frequency,
-        "controller_frequency": config.control.controller_frequency,
-        # The hardware wire stays bimanual; right-arm projection is client-side.
-        "single_arm_mode": False,
-        "no_state_obs_mode": config.observation.no_state_obs_mode,
+        "model_action_dim": config.source.action_dim,
+        "model_state_dim": config.source.state_dim,
         "steps_per_inference": config.control.steps_per_inference,
         "action_horizon": config.control.action_horizon,
-        "observation_profile": "pi05_vitac_224",
         "execution_protocol": "frs_steering_v1",
-        "steering_protection_interval_s": None,
         "frs_tactile_keys": [getattr(config.tactile_encoder, "key_map", {}).get(key, key) for key in config.tactile_encoder.tactile_keys],
     }
 

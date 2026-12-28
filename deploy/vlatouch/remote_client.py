@@ -47,7 +47,7 @@ def run(config, *, observe_only=False, max_iterations=None, bridge_factory=None,
             address=connection["address"], port=connection["port"], token=token,
             add_port=connection.get("add_port"), retry_interval_s=connection.get("retry_interval_s", 1.0),
         )
-        bridge.send_config(make_server_config(config))
+        bridge.send_config(make_server_config(config, contract))
         timeout = float(connection.get("observation_timeout_s", 60.0))
         warmup_sequence, raw = bridge.receive_observation(timeout=timeout)
         projected = project_observation(raw, contract)

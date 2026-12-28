@@ -29,6 +29,8 @@ from train.smolvla.validation import (
 )
 
 from .bridge_client import RobotBridgeClient
+from .observation import image_rename_map
+from .right_arm_adapter import expand_right_action, project_right_observation
 from .direct_decoder import (
     DIRECT_TACTILE_KEYS,
     DirectDecoderRuntime,
@@ -190,6 +192,8 @@ def load_config(path: Path) -> dict[str, Any]:
     if not isinstance(config, dict):
         raise ValueError(f"config root must be a mapping: {path}")
 
+    if "rename_map" in config:
+        raise ValueError("rename_map is derived from the state/action profile")
     connection = _section(config, "connection")
     observation = _section(config, "observation")
     control = _section(config, "control")
@@ -204,11 +208,11 @@ def load_config(path: Path) -> dict[str, Any]:
         "language_prompt",
         "single_arm_mode",
         "no_state_obs_mode",
+        "task",
     ):
         _required(observation, key, "observation")
     for key in (
         "control_frequency",
-        "controller_frequency",
         "steps_per_inference",
         "action_horizon",
     ):
@@ -222,6 +226,8 @@ def load_config(path: Path) -> dict[str, Any]:
         raise ValueError("observation.no_state_obs_mode must be a boolean")
     if observation["no_state_obs_mode"]:
         raise ValueError("SmolVLA deployment requires state observations")
+    if type(observation["task"]) is not int or observation["task"] not in (0, 1):
+        raise ValueError("observation.task must be 0 or 1")
     profile = str(observation.get("state_action_profile", DUAL_ARM_PROFILE))
     if profile not in {DUAL_ARM_PROFILE, SINGLE_RIGHT_ARM_PROFILE}:
         raise ValueError(
@@ -246,8 +252,8 @@ def load_config(path: Path) -> dict[str, Any]:
         raise ValueError("steps_per_inference must be an integer")
     if not 1 <= int(control["steps_per_inference"]) <= int(control["action_horizon"]):
         raise ValueError("steps_per_inference must be between 1 and action_horizon")
-    if float(control["control_frequency"]) <= 0 or float(control["controller_frequency"]) <= 0:
-        raise ValueError("Control frequencies must be positive")
+    if not np.isfinite(float(control["control_frequency"])) or float(control["control_frequency"]) <= 0:
+        raise ValueError("control_frequency must be finite and positive")
     if float(connection["action_ack_timeout_s"]) <= 0:
         raise ValueError("action_ack_timeout_s must be positive")
     for key in ("observation_timeout_s", "ping_interval_s", "ping_timeout_s"):
@@ -257,9 +263,6 @@ def load_config(path: Path) -> dict[str, Any]:
         raise ValueError("warmup_runs must be at least 1")
     if not isinstance(logging_config, dict):
         raise ValueError("logging must be a mapping")
-    rename_map = config.get("rename_map", {}) or {}
-    if not isinstance(rename_map, dict):
-        raise ValueError("rename_map must be a mapping of string to string")
     direct_decoder = _direct_decoder_config(config)
     if direct_decoder is not None:
         if observation["data_type"] != "vitac":
@@ -432,15 +435,6 @@ def _optional_bool(value: Any) -> bool | None:
     return None if value is None else bool(value)
 
 
-def _parse_rename_map(config: Mapping[str, Any]) -> dict[str, str] | None:
-    rename_map = config.get("rename_map") or {}
-    if not isinstance(rename_map, dict):
-        raise ValueError("rename_map must be a mapping of string to string")
-    if not rename_map:
-        return None
-    return {str(key): str(value) for key, value in rename_map.items()}
-
-
 def _validate_observation_mode(data_type: str, *, use_tactile_encoder: bool) -> None:
     expected = "vitac" if use_tactile_encoder else "vision"
     if data_type != expected:
@@ -512,7 +506,10 @@ def _prepare_observation(
     image_keys: Sequence[str],
     empty_cameras: int,
     required_image_keys: Sequence[str] = (),
+    state_action_profile: str = DUAL_ARM_PROFILE,
 ) -> dict[str, Any]:
+    if state_action_profile == SINGLE_RIGHT_ARM_PROFILE:
+        observation = project_right_observation(observation)
     _validate_observation(
         observation,
         state_dim=state_dim,
@@ -722,6 +719,7 @@ def _run_per_action_protocol(
     build_steer_trace: Any,
     task: str,
     state_dim: int,
+    state_action_profile: str,
     image_keys: Sequence[str],
     empty_cameras: int,
     observation_timeout_s: float,
@@ -762,6 +760,7 @@ def _run_per_action_protocol(
             image_keys=image_keys,
             empty_cameras=empty_cameras,
             required_image_keys=steering_policy.tactile_keys,
+            state_action_profile=state_action_profile,
         )
 
         # 在一个 Chunk 的 Steering 之前做准备
@@ -822,6 +821,7 @@ def _run_per_action_protocol(
                 image_keys=image_keys,
                 empty_cameras=empty_cameras,
                 required_image_keys=steering_policy.tactile_keys,
+                state_action_profile=state_action_profile,
             )
             # 开始推理
             print("[client] Steering action.")
@@ -852,6 +852,9 @@ def _run_per_action_protocol(
                     f"{expected_shape}, got {selected_action.shape}"
                 )
             
+            if state_action_profile == SINGLE_RIGHT_ARM_PROFILE:
+                selected_action = expand_right_action(selected_action[None, :], message.observation)[0]
+
             # 发送推理结果
             bridge.send_frs_steer_action(
                 message.chunk_id,
@@ -902,6 +905,7 @@ def _run_frs_protocol(
     *,
     task: str,
     state_dim: int,
+    state_action_profile: str,
     image_keys: Sequence[str],
     empty_cameras: int,
     observation_timeout_s: float,
@@ -923,6 +927,7 @@ def _run_frs_protocol(
         build_steer_trace=_build_frs_steer_trace,
         task=task,
         state_dim=state_dim,
+        state_action_profile=state_action_profile,
         image_keys=image_keys,
         empty_cameras=empty_cameras,
         observation_timeout_s=observation_timeout_s,
@@ -941,6 +946,7 @@ def _run_direct_decoder_protocol(
     *,
     task: str,
     state_dim: int,
+    state_action_profile: str,
     image_keys: Sequence[str],
     empty_cameras: int,
     observation_timeout_s: float,
@@ -962,6 +968,7 @@ def _run_direct_decoder_protocol(
         build_steer_trace=_build_direct_steer_trace,
         task=task,
         state_dim=state_dim,
+        state_action_profile=state_action_profile,
         image_keys=image_keys,
         empty_cameras=empty_cameras,
         observation_timeout_s=observation_timeout_s,
@@ -1101,13 +1108,16 @@ def _build_server_config(
     server_config = {
         "data_type": data_type,
         "language_prompt": observation_config["language_prompt"],
+        "task": int(observation_config["task"]),
         "control_frequency": float(control["control_frequency"]),
-        "controller_frequency": float(control["controller_frequency"]),
-        "single_arm_mode": bool(observation_config["single_arm_mode"]),
+        "single_arm_mode": False,
         "no_state_obs_mode": bool(observation_config["no_state_obs_mode"]),
         "steps_per_inference": int(control["steps_per_inference"]),
         "action_horizon": int(control["action_horizon"]),
     }
+    if observation_config.get("state_action_profile") == SINGLE_RIGHT_ARM_PROFILE:
+        server_config["state_action_profile"] = SINGLE_RIGHT_ARM_PROFILE
+        server_config["controlled_arm"] = "right"
     server_config["observation_profile"] = (
         SMOLVLA_OBSERVATION_PROFILE
         if data_type == "vision"
@@ -1117,11 +1127,6 @@ def _build_server_config(
     if steering_policy is not None:
         server_config.update(
             execution_protocol="frs_steering_v1",
-            steering_protection_interval_s=(
-                frs_policy.config.steering_protection_interval_s
-                if frs_policy is not None
-                else None
-            ),
             frs_tactile_keys=list(steering_policy.tactile_keys),
         )
     return server_config
@@ -1142,6 +1147,8 @@ def _validate_state_action_profile(
             f"checkpoint state/action contract {(state_dim, action_dim)} does not match "
             f"observation.state_action_profile={profile!r}, expected {expected}"
         )
+    if profile == SINGLE_RIGHT_ARM_PROFILE and tuple(policy.config.image_keys) != ("observation.images.camera1",):
+        raise ValueError("single-right-arm checkpoint must use only right-wrist camera1")
     return profile
 
 
@@ -1158,7 +1165,7 @@ def run(
     logging_config = config.get("logging", {}) or {}
 
     checkpoint = _resolve_checkpoint(str(config["checkpoint"]), config_path)
-    rename_map = _parse_rename_map(config)
+    rename_map = image_rename_map(str(observation_config.get("state_action_profile", DUAL_ARM_PROFILE)))
     allow_download = bool(config.get("allow_download", False))
     revision = config.get("revision")
     revision = None if revision is None else str(revision)
@@ -1317,6 +1324,7 @@ def run(
             image_keys=robot_image_keys,
             empty_cameras=empty_cameras,
             required_image_keys=robot_tactile_keys,
+            state_action_profile=state_action_profile,
         )
 
         if frs_runtime is not None:
@@ -1362,6 +1370,7 @@ def run(
                 frs_runtime,
                 task=task,
                 state_dim=state_dim,
+                state_action_profile=state_action_profile,
                 image_keys=robot_image_keys,
                 empty_cameras=empty_cameras,
                 observation_timeout_s=observation_timeout_s,
@@ -1380,6 +1389,7 @@ def run(
                 direct_steering,
                 task=task,
                 state_dim=state_dim,
+                state_action_profile=state_action_profile,
                 image_keys=robot_image_keys,
                 empty_cameras=empty_cameras,
                 observation_timeout_s=observation_timeout_s,
@@ -1403,6 +1413,7 @@ def run(
                 image_keys=robot_image_keys,
                 empty_cameras=empty_cameras,
                 required_image_keys=robot_tactile_keys,
+                state_action_profile=state_action_profile,
             )
             inference_started_at = time.time()
             start = time.perf_counter()
@@ -1429,6 +1440,8 @@ def run(
                 inference_wall_start_s=inference_started_at,
                 inference_wall_end_s=time.time(),
             )
+            if state_action_profile == SINGLE_RIGHT_ARM_PROFILE:
+                action = expand_right_action(action, observation)
             bridge.send_action(action, obs_seq, trace=trace)
             bridge.receive_action_ack(obs_seq, timeout=action_ack_timeout_s)
 

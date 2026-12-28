@@ -110,11 +110,16 @@ bash deploy/deco/scripts/start_deco_stage2_right.sh
 
 ## 服务端兼容
 
+Stage 1 和 Stage 2 客户端发送观测类型、策略频率、动作窗口等推理配置；控制器频率、
+相机设备和动作限幅使用 `vb3_robot_server` 的本机配置。`camera0` / `camera1` 是逻辑
+观测槽位。服务端默认左腕 `camera0` 使用 `/dev/video0`，右腕 `camera1` 使用
+`/dev/video2`；实际设备由服务端 `configs/camera_config.py` 设置。
+
 当前 `vb3_robot_server` 已经提供与训练一致的：
 
 - `camera0` / `camera1` 两路腕部 RGB；
 - relative-start `7+7` 加 left-relative-right `6` 的 20D state；
 - TCP delta + Rotation6D matrix columns + absolute gripper 的动作转换和安全检查。
 
-因此使用 legacy chunk，不设置 `frs_steering_v1`。配置暂时复用服务端已有的
-`deco_vision_224` observation profile；该名称只代表两路 224x224 RGB wire contract。
+因此使用 legacy chunk，不设置 `frs_steering_v1`。Stage 1 使用 `deco_vision_224`
+观测合同，Stage 2 使用 `deco_vitac_224`；后者还包含四路触觉图像。

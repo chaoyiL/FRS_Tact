@@ -107,6 +107,8 @@ def validate_config(config: Mapping[str, Any]) -> None:
     observation = section(config, "observation")
     control = section(config, "control")
     runtime = section(config, "runtime")
+    if "controller_frequency" in control:
+        raise ValueError("control.controller_frequency is configured on the robot server")
     for key in ("address", "port"):
         if key not in connection:
             raise ValueError(f"missing connection.{key}")
@@ -139,12 +141,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
     steps = _integer(control.get("steps_per_inference"), "control.steps_per_inference")
     if horizon <= 0 or not 1 <= steps <= horizon:
         raise ValueError("steps_per_inference must be within [1, action_horizon]")
-    control_hz = _positive_float(control.get("control_frequency"), "control.control_frequency")
-    controller_hz = _positive_float(
-        control.get("controller_frequency"), "control.controller_frequency"
-    )
-    if controller_hz < control_hz:
-        raise ValueError("controller_frequency must not be lower than control_frequency")
+    _positive_float(control.get("control_frequency"), "control.control_frequency")
     if _integer(runtime.get("warmup_runs", 1), "runtime.warmup_runs") < 0:
         raise ValueError("runtime.warmup_runs must be nonnegative")
     if _integer(runtime.get("max_iterations", 0), "runtime.max_iterations") < 0:
@@ -203,7 +200,6 @@ def make_server_config(config: Mapping[str, Any]) -> dict[str, Any]:
         "data_type": str(observation["data_type"]),
         "language_prompt": str(observation.get("language_prompt", "")),
         "control_frequency": float(control["control_frequency"]),
-        "controller_frequency": float(control["controller_frequency"]),
         "single_arm_mode": False,
         "no_state_obs_mode": False,
         "steps_per_inference": int(control["steps_per_inference"]),

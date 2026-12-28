@@ -6,8 +6,6 @@ import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
-import math
-from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +42,7 @@ finally:
         sys.path.insert(_index, _entry)
 
 from .bridge_client import RobotBridgeClient
+from .observation import image_rename_map
 from .right_arm_adapter import expand_right_action, project_right_observation
 
 SMOLVLA_OBSERVATION_PROFILE = "smolvla_vision_256"
@@ -62,6 +61,8 @@ def _load_config(path: Path) -> dict[str, Any]:
         config = yaml.safe_load(file) or {}
     if not isinstance(config, dict):
         raise ValueError(f"config root must be a mapping: {path}")
+    if "rename_map" in config:
+        raise ValueError("rename_map is derived from the state/action profile")
     if config.get("backend") != "pytorch_smolvla":
         raise ValueError("PyTorch runtime requires backend: pytorch_smolvla")
     for name in ("connection", "observation", "control", "runtime"):
@@ -153,60 +154,12 @@ def _resolve_token(connection: Mapping[str, Any]) -> str | None:
     return token
 
 
-def _bounded_float(value: Any, name: str, *, minimum: float, maximum: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise ValueError(f"{name} must be a finite number")
-    parsed = float(value)
-    if not math.isfinite(parsed) or not minimum <= parsed <= maximum:
-        raise ValueError(f"{name} must be in [{minimum}, {maximum}]")
-    return parsed
-
-
-def _gripper_payload(gripper_config: Mapping[str, Any]) -> dict[str, Any]:
-    if "hysteresis_enabled" not in gripper_config:
-        raise ValueError("gripper.hysteresis_enabled must be a boolean")
-    enabled = gripper_config["hysteresis_enabled"]
-    if type(enabled) is not bool:
-        raise ValueError("gripper.hysteresis_enabled must be a boolean")
-    payload: dict[str, Any] = {
-        "gripper_hysteresis_enabled": enabled,
-    }
-    for side in ("left", "right"):
-        close_name = f"{side}_close_threshold"
-        reopen_name = f"{side}_reopen_threshold"
-        closed_name = f"{side}_closed_command"
-        close = _bounded_float(
-            gripper_config.get(close_name),
-            f"gripper.{close_name}",
-            minimum=0.0,
-            maximum=1.05,
-        )
-        reopen = _bounded_float(
-            gripper_config.get(reopen_name),
-            f"gripper.{reopen_name}",
-            minimum=0.0,
-            maximum=1.05,
-        )
-        if close >= reopen:
-            raise ValueError(f"gripper.{close_name} must be less than gripper.{reopen_name}")
-        payload[f"{side}_gripper_close_threshold"] = close
-        payload[f"{side}_gripper_reopen_threshold"] = reopen
-        payload[f"{side}_gripper_closed_command"] = _bounded_float(
-            gripper_config.get(closed_name),
-            f"gripper.{closed_name}",
-            minimum=0.01,
-            maximum=0.04,
-        )
-    return payload
-
-
 def _server_config_payload(
     observation_config: Mapping[str, Any],
     control: Mapping[str, Any],
     *,
     action_horizon: int,
     task: int | None = None,
-    gripper_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     profile = str(observation_config.get("state_action_profile", "dual-arm-20x20"))
     single_right = profile == SINGLE_RIGHT_ARM_PROFILE
@@ -215,7 +168,6 @@ def _server_config_payload(
         "observation_profile": SMOLVLA_OBSERVATION_PROFILE,
         "language_prompt": observation_config["language_prompt"],
         "control_frequency": float(control["control_frequency"]),
-        "controller_frequency": float(control["controller_frequency"]),
         "single_arm_mode": (
             False if single_right else bool(observation_config["single_arm_mode"])
         ),
@@ -228,8 +180,6 @@ def _server_config_payload(
         payload["controlled_arm"] = observation_config.get("controlled_arm")
     if task is not None:
         payload["task"] = int(task)
-    if gripper_config is not None:
-        payload.update(_gripper_payload(gripper_config))
     return payload
 
 
@@ -313,7 +263,7 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
         raise ValueError(
             f"checkpoint chunk_size={policy.config.chunk_size} does not match action_horizon={horizon}"
         )
-    rename_map = {str(k): str(v) for k, v in (config.get("rename_map") or {}).items()}
+    rename_map = image_rename_map(profile)
     robot_image_keys = tuple(
         {model: robot for robot, model in rename_map.items()}.get(key, key)
         for key in model_image_keys
@@ -349,7 +299,6 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
             control,
             action_horizon=horizon,
             task=int(observation_config["task"]),
-            gripper_config=_section(config, "gripper"),
         )
     )
     task = str(observation_config["language_prompt"])

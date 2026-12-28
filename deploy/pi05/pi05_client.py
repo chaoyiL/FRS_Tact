@@ -24,6 +24,7 @@ from .deployment import (
     configure_deployment_logging,
     load_deployment_config_bytes,
     make_policy_config,
+    make_server_config,
     optional_bool,
     prepare_observation,
     print_startup_summary,
@@ -217,8 +218,7 @@ def run(
     config = load_deployment_config_bytes(config_bytes, mode="pi05")
     from .manual_tilt import ManualTilt, parse_manual_tilt_config
 
-    tilt_config = parse_manual_tilt_config(config)
-    if manual_tilt_only and tilt_config is None:
+    if manual_tilt_only and not config.get("manual_tilt", {}).get("enabled", False):
         raise ValueError("--manual-tilt-only requires manual_tilt.enabled: true")
     connection = section(config, "connection")
     observation_config = section(config, "observation")
@@ -240,7 +240,7 @@ def run(
         image_keys = tuple(section(config, "model")["camera_map"].values())
         print("[startup] MANUAL TILT TEST: no model or JAX initialization; hold until t + Enter")
     else:
-        policy_config = make_policy_config(config, config_path)
+        policy_config = make_policy_config(config, config_path, relative_to_config=True)
         backend, devices = _jax_runtime()
         print_startup_summary(config, policy_config, mode="pi05", backend=backend, devices=devices)
         print("[startup] Loading pi0.5 model...")
@@ -261,6 +261,7 @@ def run(
             ping_interval_s=float(connection.get("ping_interval_s", 20.0)),
             ping_timeout_s=float(connection.get("ping_timeout_s", 20.0)),
         )
+        bridge.send_config(make_server_config(config, mode="pi05"))
         saver = start_observation_saver(
             config.get("logging", {}) or {},
             image_keys,
@@ -273,6 +274,7 @@ def run(
 
         print("[client] Waiting for robot warmup observation")
         obs_seq, raw_observation = bridge.receive_observation(timeout=timeout)
+        tilt_config = parse_manual_tilt_config(config, warmup=raw_observation)
         if manual_tilt_only:
             from .manual_tilt import hold_action_chunk
 

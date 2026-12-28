@@ -1,0 +1,60 @@
+# Right-hand single-arm, plain-vision Pi0.5 Insert deployment.
+# The checkpoint uses a 7D right-arm state and 10D robot actions.
+checkpoint: ../../../checkpoints/model/pi05_task3_0830_1w
+seed: 0
+num_steps: 10
+
+# Task 0 sends model actions directly; task-specific guards are bimanual.
+task: 0
+
+model:
+  state_action_profile: single-right-arm-7x10
+  action_dim: 10
+  action_horizon: 50
+  state_dim: 7
+  robot_action_dim: 10
+  paligemma_variant: gemma_2b_lora
+  action_expert_variant: gemma_300m_lora
+  empty_cameras: []
+
+norm_stats:
+  dir: ../../../checkpoints/model/pi05_task3_0830_1w/assets
+  asset_id: insert_0102_train90
+  use_quantile_norm: true
+
+connection:
+  address: 127.0.0.1
+  port: 26421
+  add_port: true
+  retry_interval_s: 1.0
+  ping_interval_s: 20.0
+  ping_timeout_s: 20.0
+  observation_timeout_s: 30.0
+  action_ack_timeout_s: 30.0
+  token: null
+  token_env: VB_ROBOT_TOKEN
+  require_token: true
+
+observation:
+  data_type: vision
+  language_prompt: Firstly, use the hand to pick up the tube and then insert it back.
+  single_arm_mode: true
+  controlled_arm: right
+  no_state_obs_mode: false
+
+control:
+  control_frequency: 10.0
+  action_horizon: 50
+  steps_per_inference: 50
+
+runtime:
+  auto_start: false
+  warmup_runs: 1
+  status_interval_s: 2.0
+  max_iterations: 1
+
+logging:
+  save_observations: false
+  output_dir: outputs/pi05_insert_observations
+  save_every: 1
+  queue_size: 32

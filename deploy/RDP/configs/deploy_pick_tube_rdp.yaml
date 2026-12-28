@@ -21,7 +21,6 @@ connection:
 
 control:
   control_frequency: 30.0
-  controller_frequency: 80.0
   slow_update_interval: 16
 
 runtime:

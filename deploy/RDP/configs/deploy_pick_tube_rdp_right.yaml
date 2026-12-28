@@ -21,7 +21,6 @@ connection:
 
 control:
   control_frequency: 30.0
-  controller_frequency: 80.0
   # Baseline defaults to asynchronous planning; use planning_mode: synchronous for comparison.
   ldp_inference_frequency: 6.0
   # Adopt a ready plan every 16 control ticks; AT continues on every observation.

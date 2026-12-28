@@ -102,7 +102,6 @@ class FRSConfig:
     reverse_solver: str
     decode_steps: int
     decode_solver: str
-    steering_protection_interval_s: float | None
     temporal_ensemble_coeff: float | None
     gripper_gain: tuple[float, float] | None
     verify_source_checkpoint_fingerprint: bool
@@ -307,10 +306,6 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
         reverse_solver=reverse_solver,
         decode_steps=decode_steps,
         decode_solver=decode_solver,
-        steering_protection_interval_s=_optional_nonnegative(
-            raw.get("steering_protection_interval_s"),
-            name="frs.steering_protection_interval_s",
-        ),
         temporal_ensemble_coeff=_optional_nonnegative(
             raw.get("temporal_ensemble_coeff"),
             name="frs.temporal_ensemble_coeff",
@@ -447,7 +442,7 @@ class FRSRuntime:
         config_path: Path,
         policy: Pi05RemotePolicy,
         source_sample_steps: int,
-        gripper_hysteresis: GripperHysteresisConfig,
+        gripper_hysteresis: GripperHysteresisConfig | None,
         task: int = 0,
         task1_motion_gain: Task1MotionGainConfig | None = None,
     ) -> None:
@@ -455,6 +450,8 @@ class FRSRuntime:
         self.spec = spec
         self.shared_source_name: str | None = None
         self.active_wrists: tuple[str, ...] = ()
+        if task == 1 and gripper_hysteresis is None:
+            raise ValueError("task 1 requires VLA translation thresholds")
         self.gripper_hysteresis = gripper_hysteresis
         if isinstance(task, bool) or not isinstance(task, int) or task not in (0, 1):
             raise ValueError("task must be 0 or 1")

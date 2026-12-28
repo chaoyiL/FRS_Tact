@@ -8,9 +8,6 @@ source:
   model_action_dim: 20
   paligemma_variant: gemma_2b_lora
   action_expert_variant: gemma_300m_lora
-  camera_map:
-    left_wrist_0_rgb: observation.images.camera0
-    right_wrist_0_rgb: observation.images.camera1
   reverse_steps: 50
   reverse_solver: slerpflow
 norm_stats:
@@ -37,7 +34,6 @@ observation:
   no_state_obs_mode: false
 control:
   control_frequency: 10.0
-  controller_frequency: 80.0
   action_horizon: 50
   steps_per_inference: 50
   max_normalized_action_abs: 8.0
@@ -51,10 +47,6 @@ logging:
   output_dir: outputs/pi05_direct_observations
   save_every: 1
   queue_size: 32
-server:
-  task: 0
-  dispatch_lead_time_s: 0.01
-  gripper_hysteresis_enabled: false
 decoder:
   checkpoint: /workspace/baseline_state/decoder_state_v1/best.pt
   device: cuda

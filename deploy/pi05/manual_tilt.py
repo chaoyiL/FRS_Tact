@@ -96,8 +96,12 @@ class ManualTiltConfig:
                    tuple(map(tuple, calibration)), position_error, position_speed, *translations)
 
 
-def parse_manual_tilt_config(root: Mapping) -> ManualTiltConfig | None:
+def parse_manual_tilt_config(root: Mapping, *, warmup: Mapping) -> ManualTiltConfig | None:
     raw = root.get("manual_tilt")
+    if raw and raw.get("enabled", False):
+        if warmup.get("gripper_hysteresis_enabled") is not False:
+            raise ValueError("manual_tilt requires --no-gripper-hysteresis on the server")
+        raw = {**raw, "quest_to_ee_matrix": warmup.get("calibration.quest_2_ee_left")}
     control = root.get("control", {})
     config = ManualTiltConfig.from_mapping(
         raw,

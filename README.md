@@ -12,14 +12,20 @@
 | 状态基线 | [baseline_state](train/baseline_state/README.md) | [baseline_state](deploy/baseline_state/README.md) |
 | 触觉编码器 | [encoder](train/encoder/README.md) | 由各客户端加载 |
 
+## 部署约定
+
+所有部署由客户端加载本地 YAML，连接后发送推理所需的任务、输入输出规格、动作频率和步数。机器人服务端不读取客户端文件，统一在 `vb3_robot_server/configs/camera_config.py` 的 `CameraConfig.devices` 指定左右腕设备。控制器频率、标定、夹爪、动作限幅与调度参数也只在服务端配置。模型权重、归一化文件和令牌路径留在客户端。
+
+[右臂 Insert 运行说明](deploy/pi05/README.md#右臂-insert)包含独立入口。原 `start_pi05_right.sh` 运行 Press。
+
 π0.5 单任务 TacFRS 使用[统一配置](configs/tacfrs.yaml)。`train` 和 `deploy` 分别选择 TR-04、TR-06 或 TR-07、臂数和每臂输出维度。详见[版本和动作通道](train/pi05_frs/README.md#版本和动作通道)。
 
 四任务共享 FRS 使用[独立的训练入口](train/pi05_frs/SHARED_FOUR_TASKS.md)和[共享部署配置](configs/tacfrs_shared.yaml)。
 
-本地可选扩展包括 Pi0.5 直接解码基线（`train/baseline_pi05/`、`deploy/baseline_pi05/`）、VLA-Touch（`deploy/vlatouch/`）和离线延迟测试（`tools/PI05_TACFRS_LATENCY.md`）。这些扩展需单独提供。
+其他部署入口见 [Pi0.5 直接解码基线](deploy/baseline_pi05/README.md) 和 [VLA-Touch](deploy/vlatouch/README.md)。
 
 从仓库根目录运行脚本时使用新路径，例如 `bash train/RDP/scripts/train_rdp_baseline.sh --help`。使用 Python 模块入口时按包名调用，例如 `python -m train.encoder.download_data --help`。
 
 已有环境迁移后，请检查本地 `env_path`、外部启动脚本和配置中的绝对路径。需要重新生成环境时，按对应项目的安装说明操作。
 
-各级 `tests/` 目录仅在本地保留。模块文档中引用这些目录的测试命令需要本地测试文件。干净检出后可用根环境运行 `python -m train.smolvla_frs.prepare_frs_caches --help` 检查缓存入口。
+[部署配置测试](tests/README.md)可在检出后离线运行。其余旧实验测试仅在本地保留。干净检出后可用根环境运行 `python -m train.smolvla_frs.prepare_frs_caches --help` 检查缓存入口。

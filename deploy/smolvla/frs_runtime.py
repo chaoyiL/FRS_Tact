@@ -89,7 +89,6 @@ class FRSConfig:
     reverse_solver: str
     decode_steps: int
     decode_solver: str
-    steering_protection_interval_s: float | None
     temporal_ensemble_coeff: float | None
     inactive_arm_xyz_threshold_m: float | None
     gripper_gain: tuple[float, float, float] | None
@@ -107,23 +106,6 @@ def _local_directory(value: Any, *, config_path: Path, name: str) -> Path:
     if not path.is_dir():
         raise FileNotFoundError(f"{name} directory does not exist: {path}")
     return path
-
-
-def _steering_protection_interval(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise ValueError(
-            "frs.steering_protection_interval_s must be null or a finite "
-            "non-negative number"
-        )
-    interval = float(value)
-    if not math.isfinite(interval) or interval < 0:
-        raise ValueError(
-            "frs.steering_protection_interval_s must be null or a finite "
-            "non-negative number"
-        )
-    return interval
 
 
 def _temporal_ensemble_coefficient(value: Any) -> float | None:
@@ -257,9 +239,6 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
     decode_steps = int(raw["decode_steps"])
     max_action_abs = float(raw.get("max_normalized_action_abs", 8.0))
     max_delta_rms = float(raw.get("max_normalized_delta_rms", 4.0))
-    steering_protection_interval_s = _steering_protection_interval(
-        raw.get("steering_protection_interval_s")
-    )
     temporal_ensemble_coeff = _temporal_ensemble_coefficient(
         raw.get("temporal_ensemble_coeff")
     )
@@ -294,7 +273,6 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
         reverse_solver=reverse_solver,
         decode_steps=decode_steps,
         decode_solver=decode_solver,
-        steering_protection_interval_s=steering_protection_interval_s,
         temporal_ensemble_coeff=temporal_ensemble_coeff,
         inactive_arm_xyz_threshold_m=inactive_arm_xyz_threshold_m,
         gripper_gain=gripper_gain,
@@ -312,6 +290,8 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         return
     if not isinstance(raw, Mapping):
         raise ValueError("frs must be a mapping")
+    if "steering_protection_interval_s" in raw:
+        raise ValueError("frs.steering_protection_interval_s is server-owned")
     _reject_deprecated_gate_config(raw)
     if raw.get("enabled", True) is False:
         return
@@ -335,9 +315,9 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     observation = config.get("observation", {})
     if observation.get("state_action_profile") == "single-right-arm-7x10":
         tactile_basenames = tuple(str(key).rsplit(".", 1)[-1] for key in keys)
-        if tactile_basenames != ("tactile_right_0", "tactile_right_1"):
+        if tactile_basenames != ("tactile_left_1", "tactile_right_1"):
             raise ValueError(
-                "single-right-arm FRS requires tactile_right_0 and tactile_right_1 "
+                "single-right-arm FRS requires tactile_left_1 and tactile_right_1 "
                 "in that order"
             )
         if raw.get("inactive_arm_xyz_threshold_m") is not None:
@@ -360,7 +340,6 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         raise ValueError("frs.reverse_solver must be euler, fireflow, or slerpflow")
     if str(raw["decode_solver"]) not in {"euler", "fireflow"}:
         raise ValueError("frs.decode_solver must be euler or fireflow")
-    _steering_protection_interval(raw.get("steering_protection_interval_s"))
     _temporal_ensemble_coefficient(raw.get("temporal_ensemble_coeff"))
     _inactive_arm_xyz_threshold(raw.get("inactive_arm_xyz_threshold_m"))
     _gripper_gain_config(raw.get("gripper_gain"))

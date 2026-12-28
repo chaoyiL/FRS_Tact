@@ -10,6 +10,12 @@ from typing import Any, Mapping
 import yaml
 
 
+_CAMERA_MAP = {
+    "left_wrist_0_rgb": "observation.images.camera0",
+    "right_wrist_0_rgb": "observation.images.camera1",
+}
+
+
 def _mapping(value: object, name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{name} must be a mapping.")
@@ -82,9 +88,15 @@ class SourceConfig:
     model_action_dim: int
     paligemma_variant: str
     action_expert_variant: str
-    camera_map: dict[str, str]
     reverse_steps: int = 50
     reverse_solver: str = "slerpflow"
+
+    @property
+    def camera_map(self) -> dict[str, str]:
+        """Fixed model slots for the right-arm or bimanual profile."""
+        if self.action_dim == 10:
+            return {"right_wrist_0_rgb": _CAMERA_MAP["right_wrist_0_rgb"]}
+        return dict(_CAMERA_MAP)
 
 
 @dataclass(frozen=True)
@@ -135,7 +147,6 @@ class ObservationConfig:
 @dataclass(frozen=True)
 class ControlConfig:
     control_frequency: float
-    controller_frequency: float
     action_horizon: int
     steps_per_inference: int
     max_normalized_action_abs: float
@@ -180,7 +191,8 @@ class DeploymentConfig:
 
 
 def _source(raw: Mapping[str, Any]) -> SourceConfig:
-    camera_map = _mapping(_required(raw, "camera_map", "source"), "source.camera_map")
+    if "camera_map" in raw:
+        raise ValueError("source.camera_map is fixed by the model profile")
     result = SourceConfig(
         checkpoint=_path(_required(raw, "checkpoint", "source"), "source.checkpoint"),
         seed=_integer(_required(raw, "seed", "source"), "source.seed"),
@@ -193,10 +205,6 @@ def _source(raw: Mapping[str, Any]) -> SourceConfig:
         action_expert_variant=_string(
             _required(raw, "action_expert_variant", "source"), "source.action_expert_variant"
         ),
-        camera_map={
-            _string(k, "source.camera_map key"): _string(v, "source.camera_map value")
-            for k, v in camera_map.items()
-        },
         reverse_steps=_positive(raw.get("reverse_steps", 50), "source.reverse_steps"),
         reverse_solver=_string(raw.get("reverse_solver", "slerpflow"), "source.reverse_solver"),
     )
@@ -206,18 +214,14 @@ def _source(raw: Mapping[str, Any]) -> SourceConfig:
         raise ValueError("source.model_action_dim cannot be narrower than source.action_dim.")
     if result.seed != 0 or result.sample_steps != 10:
         raise ValueError("source seed/sample_steps must be 0/10.")
-    if not result.camera_map or set(result.camera_map) - {
-        "base_0_rgb",
-        "left_wrist_0_rgb",
-        "right_wrist_0_rgb",
-    }:
-        raise ValueError("source.camera_map must use valid Pi0.5 visual camera slots.")
     if result.reverse_solver not in ("euler", "fireflow", "slerpflow"):
         raise ValueError("unsupported source.reverse_solver")
     return result
 
 
 def _from_mapping(raw, config_path):
+    if isinstance(raw.get("model"), Mapping) and "camera_map" in raw["model"]:
+        raise ValueError("model.camera_map is fixed by the model profile")
     config_path = config_path.resolve()
     base = config_path.parent
     if "tactile_encoder" in raw:
@@ -293,11 +297,10 @@ def _from_mapping(raw, config_path):
     if observation.single_arm_mode != (source.action_dim == 10):
         raise ValueError("single_arm_mode does not match source profile")
     c = raw["control"]
+    if "server" in raw or "controller_frequency" in c:
+        raise ValueError("server hardware settings belong in the robot server configuration")
     control = ControlConfig(
-        *[
-            _positive_number(c[key], "control." + key)
-            for key in ("control_frequency", "controller_frequency")
-        ],
+        _positive_number(c["control_frequency"], "control.control_frequency"),
         _positive(c["action_horizon"], "control.action_horizon"),
         _positive(c["steps_per_inference"], "control.steps_per_inference"),
         _positive_number(c["max_normalized_action_abs"], "control.max_normalized_action_abs"),
@@ -335,14 +338,11 @@ def make_server_config(config):
         "data_type": config.observation.data_type,
         "language_prompt": config.observation.language_prompt,
         "control_frequency": config.control.control_frequency,
-        "controller_frequency": config.control.controller_frequency,
-        "single_arm_mode": False,
-        "no_state_obs_mode": False,
+        "model_action_dim": config.source.action_dim,
+        "model_state_dim": config.source.state_dim,
         "steps_per_inference": config.control.steps_per_inference,
         "action_horizon": 50,
-        "observation_profile": f"pi05_{config.observation.data_type}_224",
         "execution_protocol": "frs_steering_v1",
-        "steering_protection_interval_s": None,
         "frs_tactile_keys": [],
     }
 

@@ -1,4 +1,4 @@
-# 单任务 TacFRS。训练路径相对仓库根目录。使用前按实际资产填写路径和相机映射。
+# 单任务 TacFRS。训练路径相对仓库根目录。训练数据映射仅用于训练。部署时相机由机器人服务端指定。
 train:
   tr_version: TR-04  # TR-04 / TR-06 / TR-07
   num_arms: 1
@@ -118,7 +118,6 @@ deploy:
     reverse_solver: slerpflow
     decode_steps: 10
     decode_solver: fireflow
-    steering_protection_interval_s: null
     # 仅 TR-04、TR-06 使用。TR-07 只取当前请求的执行行。
     temporal_ensemble_coeff: 0.1
     gripper_gain: null
@@ -145,17 +144,8 @@ deploy:
     no_state_obs_mode: false
   control:
     control_frequency: 10.0
-    controller_frequency: 80.0
     action_horizon: 50
     steps_per_inference: 50
-  gripper:
-    hysteresis_enabled: false
-    left_close_threshold: 0.08
-    left_reopen_threshold: 0.1
-    left_closed_command: 0.01
-    right_close_threshold: 0.105
-    right_reopen_threshold: 0.115
-    right_closed_command: 0.01
   runtime:
     auto_start: false
     warmup_runs: 1

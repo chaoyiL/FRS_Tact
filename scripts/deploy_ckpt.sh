@@ -48,7 +48,7 @@ SERVER_ROOT="$(dirname -- "$REPO_ROOT")/vb3_robot_server"
 SERVER="${VB3_SERVER_SCRIPT:-$SERVER_ROOT/scripts/bimanual_baseline_pi05.sh}"
 
 if [[ "$ACTION" == server ]]; then
-  exec bash "$SERVER" --config "$CONFIG" "$@"
+  exec bash "$SERVER" "$@"
 fi
 
 export VB3_TOKEN_FILE="${VB3_TOKEN_FILE-$SERVER_ROOT/token_list.txt}"
@@ -56,8 +56,5 @@ if [[ "$ACTION" == client ]]; then
   exec bash "$CLIENT" --config "$CONFIG" "$@"
 fi
 
-# Both official --check paths validate configuration without starting hardware.
-STATUS=0
-bash "$CLIENT" --config "$CONFIG" --check || STATUS=$?
-bash "$SERVER" --config "$CONFIG" --check || STATUS=$?
-exit "$STATUS"
+# Client assets are checked locally. Use check_robot.sh for the server.
+exec bash "$CLIENT" --config "$CONFIG" --check

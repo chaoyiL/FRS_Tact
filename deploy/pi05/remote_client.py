@@ -21,6 +21,7 @@ from .deployment import (
     configure_deployment_logging,
     load_deployment_config_bytes,
     make_policy_config,
+    make_server_config,
     optional_bool,
     prepare_observation,
     print_startup_summary,
@@ -49,7 +50,7 @@ def _jax_runtime() -> tuple[str, tuple[Any, ...]]:
 
 
 def load_config(path: Path) -> dict[str, Any]:
-    """Load the FRS profile from the shared deployment configuration."""
+    """Load the FRS profile from the client deployment configuration."""
     return load_deployment_config_bytes(path.read_bytes(), "frs")
 
 
@@ -274,6 +275,7 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
             ping_interval_s=float(connection.get("ping_interval_s", 20.0)),
             ping_timeout_s=float(connection.get("ping_timeout_s", 20.0)),
         )
+        bridge.send_config(make_server_config(config, mode="frs"))
         saver = start_observation_saver(
             config.get("logging", {}) or {},
             image_keys,
