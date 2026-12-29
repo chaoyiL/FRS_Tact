@@ -44,6 +44,16 @@ def _integer(value: Any, name: str) -> int:
     return int(value)
 
 
+def parse_cache_reverse_steps(raw: Mapping[str, Any]) -> int | None:
+    """显式指定要核对的训练缓存反演步数，省略时与部署步数一致。"""
+    if "cache_reverse_steps" not in raw:
+        return None
+    steps = _integer(raw["cache_reverse_steps"], "frs.cache_reverse_steps")
+    if steps <= 0:
+        raise ValueError("frs.cache_reverse_steps must be positive")
+    return steps
+
+
 def parse_task_switch(config: Mapping[str, Any]) -> int:
     task = config.get("task", 0)
     if (
@@ -177,6 +187,8 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     )
     if isinstance(spec, SharedFRSSpec) and raw.get("verify_source_checkpoint_fingerprint"):
         raise ValueError("shared-v1 has no source checkpoint fingerprint")
+    if parse_cache_reverse_steps(raw) is not None and isinstance(spec, SharedFRSSpec):
+        raise ValueError("shared-v1 does not support frs.cache_reverse_steps")
     required = (
         "checkpoint",
         "tactile_encoder_checkpoint",

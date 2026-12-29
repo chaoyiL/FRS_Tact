@@ -138,6 +138,8 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 
 ## TacFRS 单右臂与双臂
 
+`deploy.frs.reverse_steps` 控制每次预热和推理时的反演步数。若训练缓存和部署使用的反演步数不同，另填 `deploy.frs.cache_reverse_steps` 指明权重对应的缓存步数。该字段只用于加载核对，省略时按 `reverse_steps` 核对。
+
 [统一配置](../../configs/tacfrs.yaml)默认部署原版 TR-07。切换版本时同时修改同一文件中的 `deploy.tr_version` 和 `deploy.frs.checkpoint`。训练段独立生效。下表两份快照均对应 `deploy.tr_variant: full`。两版均支持[五项消融](../../train/pi05_frs/README.md#tr-07-五项消融)。
 
 | `deploy.tr_version` | Insert02 单右臂第 40 轮推理快照，相对 YAML 目录 | 归一化动作 |

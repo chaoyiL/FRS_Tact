@@ -23,6 +23,7 @@ from utils.tr_decoder import infer_learned_residual_gate
 from .frs_config import (
     GripperHysteresisConfig,
     Task1MotionGainConfig,
+    parse_cache_reverse_steps,
 )
 from .frs_inference.decoder import decode_actions
 from .frs_inference.decoder_checkpoint import load_checkpoint as load_frs_checkpoint
@@ -123,6 +124,7 @@ class FRSConfig:
     tactile_refresh: str = "live"
     noise_seed: int = 0
     noise_trial_id: str = "default"
+    cache_reverse_steps: int | None = None
 
 
 def _local_directory(value: Any, *, config_path: Path, name: str) -> Path:
@@ -329,6 +331,7 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
         tactile_window_divisor=divisor,
         history_stride=stride,
         reverse_steps=reverse_steps,
+        cache_reverse_steps=parse_cache_reverse_steps(raw),
         reverse_solver=reverse_solver,
         decode_steps=decode_steps,
         decode_solver=decode_solver,
@@ -586,6 +589,7 @@ class FRSRuntime:
         deployed_fingerprint = None
         if self.config.verify_source_checkpoint_fingerprint:
             deployed_fingerprint = _checkpoint_fingerprint(self.policy.checkpoint)
+        cache_steps = self.config.cache_reverse_steps or self.config.reverse_steps
         for index, source in enumerate(_source_cache_configurations(extra)):
             prefix = f"cache source {index}"
             _require_equal(source.get("base_model"), "pi0.5", f"{prefix} base_model")
@@ -593,7 +597,7 @@ class FRSRuntime:
                 int(source.get("model_sample_steps", 0)), source_sample_steps, f"{prefix} sample_steps"
             )
             _require_equal(
-                int(source.get("reverse_steps", 0)), self.config.reverse_steps, f"{prefix} reverse_steps"
+                int(source.get("reverse_steps", 0)), cache_steps, f"{prefix} reverse_steps"
             )
             _require_equal(
                 source.get("reverse_solver"), self.config.reverse_solver, f"{prefix} reverse_solver"
@@ -606,6 +610,9 @@ class FRSRuntime:
                 _require_equal(
                     source.get("checkpoint_fingerprint"), deployed_fingerprint, f"{prefix} checkpoint"
                 )
+        if cache_steps != self.config.reverse_steps:
+            print(f"[FRS] {self.config.reverse_solver} deployment steps={self.config.reverse_steps}, "
+                  f"training cache steps={cache_steps}")
 
     def _validate_shared_source(self, extra: Mapping[str, Any]) -> None:
         """Bind the shared decoder to exactly one frozen source in its manifest."""
