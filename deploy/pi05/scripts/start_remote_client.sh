@@ -98,6 +98,8 @@ if [[ -z "${VB_ROBOT_TOKEN:-}" ]]; then
 fi
 
 if [[ "${CHECK_ONLY}" == true ]]; then
+    echo "mode=${MODE}"
+    echo "config=${CONFIG}"
     PYTHONSAFEPATH=1 PYTHONPATH="${DEPLOY_ROOT}/src:${ROOT}${PYTHONPATH:+:${PYTHONPATH}}" \
         "${PYTHON_BIN}" -c '
 from pathlib import Path
@@ -105,6 +107,8 @@ import sys
 from deploy.pi05.deployment import load_deployment_config, make_server_config
 path, mode = Path(sys.argv[1]).resolve(), sys.argv[2]
 config = load_deployment_config(path, mode)
+if config["control"].get("keep_gripper_open", False):
+    print("keep_gripper_open=True")
 print(make_server_config(config, mode=mode))
 if sys.argv[3] != "true":
     stats = config["norm_stats"]
@@ -115,8 +119,6 @@ if sys.argv[3] != "true":
         if not (path.parent / asset).exists():
             raise SystemExit(f"Missing deployment asset: {path.parent / asset}")
 ' "${CONFIG}" "${MODE}" "${MANUAL_TILT_ONLY}"
-    echo "mode=${MODE}"
-    echo "config=${CONFIG}"
     echo "token_source=${token_source}"
     echo "python=${PYTHON_BIN}"
     echo "entrypoint=${ENTRYPOINT}"

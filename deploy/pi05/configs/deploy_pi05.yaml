@@ -47,6 +47,7 @@ observation:
   no_state_obs_mode: false
 
 control:
+  keep_gripper_open: false  # 设为 true 时双爪保持张开，按 G 一次交还策略控制。
   control_frequency: 10.0
   action_horizon: 50
   steps_per_inference: 30

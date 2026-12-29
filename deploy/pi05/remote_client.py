@@ -24,6 +24,7 @@ from .deployment import (
     make_server_config,
     optional_bool,
     prepare_observation,
+    prepare_wire_action,
     print_startup_summary,
     resolve_token,
     section,
@@ -38,8 +39,8 @@ from .frs_config import (
     parse_task_switch,
 )
 from .frs_spec import deployment_spec
-from .policy import Pi05RemotePolicy
-from .right_arm_adapter import expand_right_action, project_right_observation
+from .operator_commands import OperatorCommands
+from .right_arm_adapter import project_right_observation
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "tacfrs.yaml"
 LOGGER = logging.getLogger(__name__)
@@ -77,7 +78,9 @@ def _chunk_trace(ready: FRSChunkReady) -> dict[str, Any]:
     }
 
 
-def _steer_trace(result: FRSSteerResult, request: FRSSteerRequest) -> dict[str, Any]:
+def _steer_trace(
+    result: FRSSteerResult, request: FRSSteerRequest, wire_action: np.ndarray
+) -> dict[str, Any]:
     diagnostics = result.diagnostics
     return {
         "version": 2,
@@ -89,7 +92,8 @@ def _steer_trace(result: FRSSteerResult, request: FRSSteerRequest) -> dict[str, 
         "protection_applied": request.protection_applied,
         "decoded_normalized": _immutable(result.decoded_normalized),
         "selected_normalized": _immutable(result.selected_normalized),
-        "selected_action": _immutable(result.selected_action),
+        # 与下发指令一致，单右臂只记录受控的后 10 维。
+        "selected_action": _immutable(wire_action[-len(result.selected_action):]),
         "tactile_sequence_length": result.tactile_sequence_length,
         "tactile_refresh": result.tactile_refresh,
         "tactile_index": result.tactile_index,
@@ -131,14 +135,6 @@ def _prepare_frs_observation(
     )
 
 
-def _wire_selected_action(
-    action: np.ndarray, raw_observation: Mapping[str, Any], policy: Any
-) -> np.ndarray:
-    if getattr(policy.config, "state_action_profile", None) == SINGLE_RIGHT_ARM_PROFILE:
-        return expand_right_action(action[np.newaxis, :], raw_observation)[0]
-    return action
-
-
 def _run_frs(
     bridge: RobotBridgeClient,
     frs: FRSRuntime,
@@ -151,6 +147,7 @@ def _run_frs(
     sample_steps: int,
     max_chunks: int,
     saver: ObservationSaver | None,
+    commands: OperatorCommands,
 ) -> None:
     completed = 0
     previous_chunk_id: int | None = None
@@ -179,6 +176,7 @@ def _run_frs(
         )
         bridge.send_frs_chunk_ready(start.obs_seq, start.chunk_id, _safe_trace(_chunk_trace, ready))
         print(f"[client] FRS chunk {start.chunk_id} ready")
+        sent_actions: dict[int, np.ndarray] = {}
         while True:
             message = bridge.receive_frs_message(observation_timeout_s)
             if isinstance(message, FRSChunkEnd):
@@ -200,13 +198,19 @@ def _run_frs(
             expected = (frs.policy.config.robot_action_dim,)
             if action.shape != expected:
                 raise RuntimeError(f"FRS selected action must have shape {expected}, got {action.shape}")
-            wire_action = _wire_selected_action(action, message.observation, frs.policy)
+            # 同一请求重试必须复用首次下发的动作，即使期间已经解除常开。
+            if message.request_id not in sent_actions:
+                commands.poll()
+                sent_actions[message.request_id] = prepare_wire_action(
+                    action[np.newaxis, :], message.observation, held_grippers=commands.held_grippers
+                )[0]
+            wire_action = sent_actions[message.request_id]
             bridge.send_frs_steer_action(
                 message.chunk_id,
                 message.request_id,
                 message.action_index,
                 wire_action,
-                trace=_safe_trace(_steer_trace, result, message),
+                trace=_safe_trace(_steer_trace, result, message, wire_action),
             )
             ack = bridge.receive_frs_message(action_ack_timeout_s)
             if not isinstance(ack, FRSSteerAck):
@@ -219,6 +223,8 @@ def _run_frs(
 
 
 def run(config_path: Path, max_iterations_override: int | None = None) -> None:
+    from .policy import Pi05RemotePolicy
+
     config_path = config_path.expanduser().resolve()
     config_bytes = config_path.read_bytes()
     config_sha256 = hashlib.sha256(config_bytes).hexdigest()
@@ -307,18 +313,24 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
         if runtime.get("auto_start", False) is False:
             input("[client] Ready. Press Enter to send START to the robot server... ")
         bridge.send_state("start", obs_seq=obs_seq)
-        _run_frs(
-            bridge,
-            frs,
-            task=task,
-            image_keys=image_keys,
-            observation_timeout_s=timeout,
-            action_ack_timeout_s=ack_timeout,
-            seed=seed,
-            sample_steps=sample_steps,
-            max_chunks=max_chunks,
-            saver=saver,
+        commands = OperatorCommands(
+            keep_gripper_open=section(config, "control").get("keep_gripper_open", False),
+            independent_grippers=frs.spec.predicts_delta and frs.spec.num_arms == 2,
         )
+        with commands.listen():
+            _run_frs(
+                bridge,
+                frs,
+                task=task,
+                image_keys=image_keys,
+                observation_timeout_s=timeout,
+                action_ack_timeout_s=ack_timeout,
+                seed=seed,
+                sample_steps=sample_steps,
+                max_chunks=max_chunks,
+                saver=saver,
+                commands=commands,
+            )
     except KeyboardInterrupt:
         print("[client] Interrupted")
     finally:

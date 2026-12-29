@@ -5,13 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
-import select
-import sys
-import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from queue import Empty, Queue
 from typing import Any
 
 import numpy as np
@@ -27,61 +23,18 @@ from .deployment import (
     make_server_config,
     optional_bool,
     prepare_observation,
+    prepare_wire_action,
     print_startup_summary,
     resolve_token,
     section,
     start_observation_saver,
     submit_observation,
 )
-from .right_arm_adapter import expand_right_action, project_right_observation
+from .operator_commands import OperatorCommands
+from .right_arm_adapter import project_right_observation
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "deploy_pi05.yaml"
 LOGGER = logging.getLogger(__name__)
-
-
-class ManualTiltCommands:
-    """Read line commands without blocking the observation/action exchange."""
-
-    def __init__(self) -> None:
-        self._queue: Queue[str] = Queue()
-        self._closed = threading.Event()
-        self._thread = threading.Thread(target=self._read, daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def _read(self) -> None:
-        while not self._closed.is_set():
-            try:
-                ready, _, _ = select.select([sys.stdin], [], [], 0.1)
-                if not ready:
-                    continue
-                line = sys.stdin.readline()
-                if not line:
-                    self._queue.put("q")
-                    return
-                command = line.strip().lower()
-                if command in {"t", "q"}:
-                    self._queue.put(command)
-                elif command:
-                    print("[manual-tilt] Commands: t + Enter = tilt; q + Enter = stop")
-            except (OSError, ValueError):
-                self._queue.put("q")
-                return
-
-    def poll(self) -> str | None:
-        commands = []
-        while True:
-            try:
-                commands.append(self._queue.get_nowait())
-            except Empty:
-                break
-        return "q" if "q" in commands else "t" if "t" in commands else None
-
-    def close(self) -> None:
-        self._closed.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=0.2)
 
 
 def _make_policy(policy_config: Any) -> Any:
@@ -136,17 +89,6 @@ def _prepare_policy_observation(
     )
 
 
-def _wire_action(
-    action: np.ndarray, raw_observation: Mapping[str, Any], policy: Any
-) -> np.ndarray:
-    if (
-        getattr(policy.config, "state_action_profile", None)
-        == SINGLE_RIGHT_ARM_PROFILE
-    ):
-        return expand_right_action(action, raw_observation)
-    return action
-
-
 def run_legacy_loop(
     bridge: RobotBridgeClient,
     policy: Any,
@@ -158,8 +100,8 @@ def run_legacy_loop(
     sample_steps: int,
     max_iterations: int,
     saver: ObservationSaver | None,
+    commands: OperatorCommands,
     manual_tilt: Any = None,
-    commands: Any = None,
     manual_tilt_only: bool = False,
 ) -> bool:
     """Process legacy chunks serially: receive observation, then send its full action."""
@@ -171,7 +113,7 @@ def run_legacy_loop(
     while max_iterations <= 0 or completed < max_iterations:
         obs_seq, raw_observation = bridge.receive_observation(timeout=observation_timeout_s)
         submit_observation(saver, completed + 1, obs_seq, raw_observation, logger=LOGGER)
-        command = commands.poll() if commands is not None else None
+        command = commands.poll()
         if command == "q":
             return True
         pending_tilt |= command == "t"
@@ -190,18 +132,15 @@ def run_legacy_loop(
             action = hold_action_chunk(raw_observation, manual_tilt.config.action_horizon)
         else:
             observation = _prepare_policy_observation(raw_observation, policy, image_keys)
-            action = _wire_action(
-                predict_robot_action_chunk(policy, observation, task, seed=seed, num_steps=sample_steps),
-                raw_observation,
-                policy,
-            )
+            action = predict_robot_action_chunk(policy, observation, task, seed=seed, num_steps=sample_steps)
         # STOP received during inference must not be followed by another action.
         # A tilt request during inference waits for the next fresh observation.
-        command = commands.poll() if commands is not None else None
+        command = commands.poll()
         if command == "q":
             return True
         pending_tilt |= command == "t"
-        bridge.send_action(action, obs_seq)
+        wire_action = prepare_wire_action(action, raw_observation, held_grippers=commands.held_grippers)
+        bridge.send_action(wire_action, obs_seq)
         completed += 1
     return False
 
@@ -250,7 +189,6 @@ def run(
         image_keys = tuple(policy.robot_image_keys)
     bridge: RobotBridgeClient | None = None
     saver: ObservationSaver | None = None
-    commands: ManualTiltCommands | None = None
     try:
         bridge = RobotBridgeClient(
             address=str(connection["address"]),
@@ -292,25 +230,28 @@ def run(
         tilt = None
         if tilt_config is not None:
             tilt = ManualTilt(tilt_config)
-            commands = ManualTiltCommands()
             print(f"[manual-tilt] {tilt_config}")
             print("[manual-tilt] t + Enter to confirm tilt at the next chunk boundary; q + Enter to stop")
             print("[manual-tilt] The wrist will NOT return upright or resume pi0.5 afterward")
-            commands.start()
-        stopped = run_legacy_loop(
-            bridge,
-            policy,
-            task=task,
-            image_keys=image_keys,
-            observation_timeout_s=timeout,
-            seed=seed,
-            sample_steps=sample_steps,
-            max_iterations=max_iterations,
-            saver=saver,
-            manual_tilt=tilt,
-            commands=commands,
-            manual_tilt_only=manual_tilt_only,
+        commands = OperatorCommands(
+            keep_gripper_open=section(config, "control").get("keep_gripper_open", False),
+            manual_tilt=tilt is not None,
         )
+        with commands.listen():
+            stopped = run_legacy_loop(
+                bridge,
+                policy,
+                task=task,
+                image_keys=image_keys,
+                observation_timeout_s=timeout,
+                seed=seed,
+                sample_steps=sample_steps,
+                max_iterations=max_iterations,
+                saver=saver,
+                manual_tilt=tilt,
+                commands=commands,
+                manual_tilt_only=manual_tilt_only,
+            )
         if max_iterations > 0 and not stopped:
             # Keep the DECO wire protocol: consume the observation produced after
             # the final action chunk before cleanup sends STOP.
@@ -318,8 +259,6 @@ def run(
     except KeyboardInterrupt:
         print("[client] Interrupted")
     finally:
-        if commands is not None:
-            commands.close()
         cleanup_deployment_resources(bridge, saver, logger=LOGGER)
         print("[client] Stopped")
 

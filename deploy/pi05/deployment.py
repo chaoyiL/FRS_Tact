@@ -17,6 +17,7 @@ import numpy as np
 import yaml
 
 from .frs_config import validate_frs_config_section
+from .right_arm_adapter import expand_right_action
 
 if TYPE_CHECKING:
     from .policy import Pi05DeploymentConfig
@@ -41,6 +42,8 @@ _STATE_ACTION_PROFILES = {
     },
 }
 _ACTION_HORIZON = 50
+# VB3 夹爪全开的模型标定宽度，服务端换算后对应 0.04 m 的执行器指令。
+GRIPPER_MAX_WIDTH_M = 0.1208
 _SUPPORTED_MODEL_ACTION_DIMS = frozenset({10, 20, 32})
 _CAMERA_MAP_CONTRACTS = {
     DUAL_ARM_PROFILE: {
@@ -105,7 +108,9 @@ def print_startup_summary(
     print(
         "[startup] inference "
         f"seed={int(config.get('seed', 0))} sample_steps={int(config.get('num_steps', 10))} "
-        f"control_hz={float(control['control_frequency']):g}"
+        f"control_hz={float(control['control_frequency']):g} "
+        f"steps_per_inference={int(control['steps_per_inference'])}"
+        + (" keep_gripper_open=True" if control.get("keep_gripper_open", False) else "")
     )
     print(f"[startup] cameras={cameras}")
     print(f"[startup] jax_backend={backend} devices=[{device_text}]")
@@ -215,6 +220,7 @@ def validate_common_config(config: Mapping[str, Any]) -> None:
         required(control, key, "control")
 
     _as_bool(norm_stats["use_quantile_norm"], "norm_stats.use_quantile_norm")
+    _as_bool(control.get("keep_gripper_open", False), "control.keep_gripper_open")
     single_arm_mode = _as_bool(
         observation["single_arm_mode"], "observation.single_arm_mode"
     )
@@ -337,6 +343,13 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
     payload = yaml.safe_load(payload) or {}
     if not isinstance(payload, dict):
         raise ValueError("config root must be a mapping")
+    if mode == "pi05" and "model" not in payload and "deploy" in payload:
+        raise ValueError(
+            "纯视觉 π0.5 要求 YAML 顶层包含 model，当前配置使用了 deploy 分段。"
+            "请检查 --config 和 PI05_DEPLOY_CONFIG。纯视觉 Insert 请指定 "
+            "--config deploy/pi05/configs/deploy_pi05_insert.yaml，"
+            "TacFRS 请用 deploy/pi05/scripts/start_pi05_frs.sh。"
+        )
     config = dict(section(payload, "deploy")) if mode == "frs" else payload
     model = dict(section(config, "model"))
     server_fields = (
@@ -467,6 +480,22 @@ def prepare_observation(
             raise ValueError(f"{key} must be HWC RGB, got {image.shape}")
         prepared[key] = image.copy()
     return prepared
+
+
+def prepare_wire_action(
+    action: np.ndarray, observation: Mapping[str, Any], *, held_grippers: frozenset[str]
+) -> np.ndarray:
+    """把反归一化后的 (H, 10/20) 动作转为双臂指令，夹爪宽度单位为米。"""
+    if action.ndim != 2 or action.shape[1] not in (10, 20):
+        raise ValueError(f"expected a 10D or 20D robot action chunk, got {action.shape}")
+    if held_grippers:
+        # 只覆盖受控臂。保留原始预测和 FRS 重试缓存，之后再补入闲置左臂的实测开度。
+        action = action.copy()
+        if action.shape[1] == 20 and "left" in held_grippers:
+            action[:, 9] = GRIPPER_MAX_WIDTH_M
+        if "right" in held_grippers:
+            action[:, -1] = GRIPPER_MAX_WIDTH_M
+    return expand_right_action(action, observation) if action.shape[1] == 10 else action
 
 
 def make_server_config(config: Mapping[str, Any], *, mode: DeploymentMode) -> dict[str, Any]:

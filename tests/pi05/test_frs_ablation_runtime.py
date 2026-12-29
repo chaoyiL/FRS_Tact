@@ -66,6 +66,64 @@ def obs(index, arms=1):
 
 
 class RuntimeAblationTest(unittest.TestCase):
+    def test_new_prediction_after_short_executed_prefix(self):
+        r = runtime("action_init")
+        r.end_chunk(1)
+        first = np.broadcast_to(np.arange(50, dtype=np.float32)[None, :, None] / 100, (1, 50, 10)).copy()
+        second = first + 0.5
+        r.policy.predict_action_chunk = mock.Mock(side_effect=(first, second))
+        r._infer_action_chunk = lambda base, tactile, *, frozen_endpoint, state: (frozen_endpoint, None, None)
+
+        ready = r.begin_chunk(2, obs(0), "task", seed=0, num_steps=10)
+        self.assertEqual(ready.action_vla_normalized.shape, (1, 50, 10))
+        for index in range(10):
+            result = r.steer_action(2, index, obs(index), index)
+            np.testing.assert_allclose(result.selected_action, first[0, index])
+        r.end_chunk(2)
+
+        next_ready = r.begin_chunk(3, obs(10), "task", seed=0, num_steps=10)
+        self.assertEqual(next_ready.action_vla_normalized.shape, (1, 50, 10))
+        next_result = r.steer_action(3, 0, obs(10), 0)
+        np.testing.assert_allclose(next_result.selected_action, second[0, 0])
+        self.assertEqual(r.policy.predict_action_chunk.call_count, 2)
+
+    def test_pose_and_gripper_outputs_for_each_action_step(self):
+        for version, arms, dim in product(VERSIONS, (1, 2), (9, 10)):
+            with self.subTest(version=version, arms=arms, dim=dim):
+                r = runtime(version=version, arms=arms, dim=dim)
+                width = r.policy.config.action_dim
+                robot_width = r.policy.config.robot_action_dim
+                steps = np.arange(50, dtype=np.float32)[None, :, None]
+                features = np.arange(width, dtype=np.float32)[None, None, :]
+                action = -0.8 + steps * 0.003 + features * 0.01
+                prediction = (
+                    0.17 + steps * 0.002
+                    + np.arange(len(r.spec.indices), dtype=np.float32)[None, None, :] * 0.01
+                )
+                scale = np.linspace(0.01, 0.2, robot_width, dtype=np.float32)
+                offset = np.linspace(1., 2., robot_width, dtype=np.float32)
+                r.policy.unnormalize_actions = lambda value: np.asarray(value)[..., :robot_width] * scale + offset
+                r.policy.predict_action_chunk = mock.Mock(return_value=action)
+                r.policy.reverse_action_chunk = mock.Mock(return_value=np.full_like(action, -0.4))
+                r._decode_action_chunk = mock.Mock(
+                    side_effect=lambda base, tactile, *, state: prediction + state[0, 0] * 0.004,
+                )
+                r.end_chunk(1)
+                r.begin_chunk(2, obs(0, arms), "task", seed=0, num_steps=10)
+                for step in range(10):
+                    result = r.steer_action(2, step, obs(step, arms), step)
+                    expected = action.copy()
+                    predicted = prediction + step * 0.004
+                    expected[..., r.spec.indices] = (
+                        action[..., r.spec.indices] + predicted if version == "TR-07-residual" else predicted
+                    )
+                    np.testing.assert_allclose(result.decoded_normalized, expected, atol=1e-6)
+                    np.testing.assert_allclose(result.selected_normalized, expected[0, step], atol=1e-6)
+                    np.testing.assert_allclose(
+                        result.selected_action, expected[0, step, :robot_width] * scale + offset, atol=1e-6,
+                    )
+                self.assertEqual(r._decode_action_chunk.call_count, 10)
+
     def test_refresh_retries_skips_and_next_chunk(self):
         modes = (("live", 17, 18), ("frozen", 0, 1), ("every_6", 12, 3))
         for version, (mode, expected, count) in product(VERSIONS, modes):

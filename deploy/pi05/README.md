@@ -8,7 +8,7 @@
 
 ```bash
 cd /path/to/FRS_Tact
-bash deploy/pi05/scripts/start_pi05_insert.sh --check
+bash deploy/pi05/scripts/start_pi05_insert.sh --config deploy/pi05/configs/deploy_pi05_insert.yaml --check
 ```
 
 在机器人端检查相机画面和控制器状态，退出检查窗口释放相机后启动服务。连接后服务端就可能初始化双臂控制器，启动客户端前先确认工作空间和急停状态。
@@ -25,7 +25,7 @@ bash scripts/bimanual_pi05.sh --mode vision
 cd /path/to/FRS_Tact
 export OPENPI_DATA_HOME="$HOME/.cache/openpi"
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
-bash deploy/pi05/scripts/start_pi05_insert.sh --max-iterations 1
+bash deploy/pi05/scripts/start_pi05_insert.sh --config deploy/pi05/configs/deploy_pi05_insert.yaml --max-iterations 1
 ```
 
 确认启动日志显示 `single-right-arm-7x10`、`insert_0102_train90` 和右腕 `camera1` 后再按 Enter。一个迭代发送一整块 50 步动作，10 Hz 下约 5 秒，可能只覆盖任务的一部分。默认只运行一块，设置 `--max-iterations 0` 才会持续循环。物理接口仍是双臂，客户端抽取 20 维状态的 `[7:14]`，将 10 维右手动作补为 20 维，保留左臂姿态和实测夹爪宽度。服务端校验左臂保持条件。
@@ -79,6 +79,18 @@ cd /path/to/FRS_Tact/deploy/pi05 && uv sync --frozen
 `uv.lock` 安装 Pi0.5 所需的固定 JAX 依赖，同时安装本目录私有的最小推理包。
 不要在 `FRS_Tact` 根目录运行该命令或将这些依赖合并到根目录的 `.venv`。
 
+## 保持夹爪张开与手动解除
+
+在[单任务配置](../../configs/tacfrs.yaml)中设 `deploy.control.keep_gripper_open: true`，独立纯视觉 π0.5 使用 `control.keep_gripper_open`。设为 `false` 或省略时由策略控制夹爪，不显示解除提示，也不监听解除按键。
+
+按 Enter 发送 START 后，客户端将受控夹爪的目标固定为全开（模型标定宽度 0.1208 m）。单右臂模式下左爪保持实测开度。原始预测和手臂位姿指令不变。
+
+- **双臂 TR-07-residual** 支持单独解除。按 **L** 交还左爪，按 **R** 交还右爪。T1 抓蓝管时先按 L，右爪仍保持全开。等右手靠近绿管后再按 R。重复按同一个键不会改变另一只爪的状态。
+- **所有模式** 都可以按 **G** 一次交还全部受控夹爪。键盘操作在客户端终端完成，无需回车，大小写均可。通过 SSH 直接运行启动命令时可用 `ssh -t` 分配终端。
+- **没有交互终端** 时，在客户端主机另开会话，从启动日志里选择一条 `touch` 命令。`release-left` 和 `release-right` 分别对应左右爪，`release` 对应全部。每次启动路径都会变，退出后自动清理。也可通过标准输入发送单独一行对应的按键字母。原有 START 确认流程保持不变。
+
+客户端会提示哪些夹爪已恢复策略控制，按键本身不会强制闭爪。纯视觉 π0.5 已下发的动作块继续执行，下一块生效。TacFRS 从下一个新动作请求生效，重试复用原指令。解除仅对本次会话有效，重复按键不会重新开启。需要再次常开时重新启动客户端。
+
 ## 手动倾转
 
 在机器人端运行 `bash scripts/bimanual_pi05.sh --mode vision --no-gripper-hysteresis`。倾转使用服务端随预热观测提供的左手标定矩阵，满足 `T_quest = T_ee @ C`。客户端不再配置标定，缺失矩阵或未关闭滞回时会在 START 之前报错。
@@ -92,7 +104,7 @@ cd /path/to/FRS_Tact/deploy/pi05 && uv sync --frozen
 - `VB_ROBOT_TOKEN`：优先使用的机器人认证 token；绝不提交或打印它。
 - `VB3_TOKEN_FILE`：未设置 `VB_ROBOT_TOKEN` 时读取的 token 文件，默认
   客户端仓库同级的 `vb3_robot_server/token_list.txt`。
-- `PI05_DEPLOY_CONFIG`：可覆盖默认 YAML。显式传入的 `--config` 优先。
+- `PI05_DEPLOY_CONFIG`：纯视觉与 FRS 共用的配置路径覆盖，显式传入的 `--config` 优先。切换模式时检查启动日志中的配置路径。纯视觉配置的 `model` 位于顶层，`configs/tacfrs.yaml` 的 `deploy.model` 由 `start_pi05_frs.sh` 读取。
 - `PI05_FRS_DEPLOY_CONFIG`：仅 FRS 启动脚本的兼容性覆盖；优先级低于
   `PI05_DEPLOY_CONFIG`。
 - `PI05_PYTHON` / `PI05_FRS_PYTHON`：分别覆盖纯视觉 / FRS 的 Python 解释器。
@@ -140,6 +152,8 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 
 `deploy.frs.reverse_steps` 控制每次预热和推理时的反演步数。若训练缓存和部署使用的反演步数不同，另填 `deploy.frs.cache_reverse_steps` 指明权重对应的缓存步数。该字段只用于加载核对，省略时按 `reverse_steps` 核对。
 
+要调整每次重新推理前执行的步数，只改[单任务配置](../../configs/tacfrs.yaml)中的 `deploy.control.steps_per_inference`（整数 1～50）。默认预测 50 步，服务端依次请求配置步数的触觉修正动作，然后用新观测开始下一块。10 Hz 下执行 20 步名义上约 2 秒，实际间隔还受推理和通信耗时影响。设为 50 可执行整块。保持模型和控制两处 `action_horizon` 为 50。使用支持短块的 `vb3_robot_server` 后，步数由客户端连接时发送，改值后重新建立会话即可。
+
 [统一配置](../../configs/tacfrs.yaml)默认部署原版 TR-07。切换版本时同时修改同一文件中的 `deploy.tr_version` 和 `deploy.frs.checkpoint`。训练段独立生效。下表两份快照均对应 `deploy.tr_variant: full`。两版均支持[五项消融](../../train/pi05_frs/README.md#tr-07-五项消融)。
 
 | `deploy.tr_version` | Insert02 单右臂第 40 轮推理快照，相对 YAML 目录 | 归一化动作 |
@@ -150,8 +164,10 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 快照需在本机提供，也可指定[训练](../../train/pi05_frs/README.md)得到的 `best` 或 `last`。加载时同时核对训练目标、臂数、动作通道和解码器规格。历史残差快照的版本名为 `TR-07` 且 `loss_mode=aligned_residual_flow`，需显式选择 `TR-07-residual`。切换旧的残差配置时保留原权重路径，更新版本名。
 
 `num_arms` 为 1 或 2，`output_dim_per_arm` 为 9 或 10。每臂输出 9 维时，
-位置和旋转使用 TacFRS 修正，夹爪沿用 VLA。输出 10 维时，夹爪也使用 TacFRS 修正。
+位置和旋转默认使用 TacFRS 修正，夹爪沿用 VLA。输出 10 维时，夹爪也使用 TacFRS 修正。
 双臂按左、右各 10 维排列，VLA 若输出 32 维则保留其余 padding。
+
+需要暂时覆盖夹爪目标时，见[保持夹爪张开与手动解除](#保持夹爪张开与手动解除)。
 
 两版 TR-07 都在块内固定 VLA 计划 A 和该变体的初态。每次请求按变体读取可见的触觉历史与当前状态，按上表得到动作后，统一将相对 A 的差逐维限幅到 `±frs.max_normalized_residual_abs`（默认 ±0.5）。客户端只取本次请求的第 `action_index` 行，再反归一化。相同请求重试时返回缓存结果。
 `frs.hard_low_gate_bypass` 仅单臂 TR-04 和使用触觉条件的单臂原版 TR-07 可开启，默认为关闭。`state_only` 不允许开启旁路。开启后，低 Gate 时直接采用 VLA。

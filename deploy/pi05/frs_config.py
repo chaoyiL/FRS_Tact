@@ -220,10 +220,7 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         )
         if control_frequency != 10.0:
             raise ValueError("Task 1 control.control_frequency must be 10.0")
-    steps = _integer(control.get("steps_per_inference"), "control.steps_per_inference")
     horizon = _integer(control.get("action_horizon"), "control.action_horizon")
-    if steps != horizon:
-        raise ValueError("FRS deployment requires steps_per_inference == action_horizon")
     divisor = _integer(raw["tactile_window_divisor"], "frs.tactile_window_divisor")
     if horizon <= 0:
         raise ValueError(f"action_horizon must be positive, got {horizon}.")
