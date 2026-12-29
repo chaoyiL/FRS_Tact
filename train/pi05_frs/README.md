@@ -9,7 +9,7 @@
 | TR-04 | `composite_nearest` | 逐腕 Gate 混合示范和冻结 VLA 目标，拟合一个整块速度场。低 Gate 的安全项取到两个端点的较小误差，高 Gate 用 rank 和 repair 约束。 |
 | TR-06 | `learned_residual` | 从冻结 VLA 动作、触觉、首帧基线及状态预测有界残差和一个块级 Gate。部署跳过反演。 |
 | TR-07 | `aligned_composite` | 原版。逐腕三段 Gate 混合示范和 VLA 监督，直接解码完整动作。 |
-| TR-07-residual | `aligned_residual_flow` | 从反演结果出发，用整块和随机执行行监督预测归一化动作残差。无 Gate，解码后加回冻结的 VLA 动作。 |
+| TR-07-residual | `aligned_residual_flow` | 从反演结果出发，默认只监督实时观测对应的随机执行行，预测归一化动作残差。无 Gate，解码后加回冻结的 VLA 动作。 |
 
 两段分别配置 `num_arms` 和 `output_dim_per_arm`。版本、臂数、动作通道顺序和解码器结构写入 checkpoint。训练和部署共用[规格](../../utils/tacfrs.py)与[解码器](../../utils/tr_decoder.py)。没有对应元数据的历史权重无法直接加载。
 
@@ -24,14 +24,14 @@ TR-01（示范 FM 和可选端点）、TR-02（VLA FM）只允许训练入口显
 
 ## 两版 TR-07 的目标和时间对齐
 
-在选定的归一化通道上，A 为冻结的 VLA 动作块，G 为同帧示范，Z 为 Full 的反演起点。每个样本均匀抽取执行位置 k ∈ [0, H−1]。整块使用起点 t 的触觉历史与状态，实时分支用截至 t+k 的历史及状态，只计算第 k 行的速度和端点误差。两分支共享 A、Z、流时间 u 和状态丢弃掩码。流输入为 `(1 − u) Z + u Y`，目标速度为 `Y − Z`。
+在选定的归一化通道上，A 为冻结的 VLA 动作块，G 为同帧示范，Z 为 Full 的反演起点。每个样本均匀抽取执行位置 k ∈ [0, H−1]。实时分支使用截至 t+k 的触觉历史和该帧状态。解码器保留整块双向注意力，流输入为 `(1 − u) Z + u Y`，目标速度为 `Y − Z`。
 
-- 原版用首帧触觉作基线。整块目标 `Y = g G + (1 − g) A`，其中 g 是起点的逐腕三段 Gate。实时分支只用当前 Gate 重算第 k 行的 Y。端点项分别计算对 G、A 的 MSE，再按 g 和 1 − g 加权。
-- 残差版不使用 Gate 和首帧基线。两分支目标均为 `Y = G − A`，端点项直接计算预测残差与 Y 的 MSE。旋转在 6D 表示上逐分量做差。验证和推理都要加回 A。
+- **TR-07-residual** 默认只计算第 k 行的 `FM_k + 4 × endpoint_k`，记录 `row_fm` 和 `row_decode`。目标 `Y = G − A`，端点项为预测残差与 Y 的均方误差。旋转在 6D 表示上逐分量做差。训练跳过块起点条件的前向计算，不使用 Gate 或首帧基线。验证和推理将残差加回 A。
+- **TR-07** 默认使用 `0.5 × (FM + 4 × endpoint) + 0.5 × (FM_k + 4 × endpoint_k)`。整块分支使用起点 t 的观测，以首帧触觉为基线，用逐腕三段 Gate 构造 `Y = g G + (1 − g) A`。实时分支只用当前 Gate 重算第 k 行的 Y。端点项分别计算对 G、A 的 MSE，再按 g 和 1 − g 加权。
 
-两版 Full 的默认损失为 `0.5 × (FM + 4 × endpoint) + 0.5 × (FM_k + 4 × endpoint_k)`。`frs_training.sampled_step_weight` 用于两版 TR-07，控制抽样行权重，取值在 (0, 1) 内，整块权重为其补数。`aux_decode_weight` 同时控制两个端点项。解码器保留计划内双向注意力，观测不会读取 t+k 之后的帧。
+`frs_training.sampled_step_weight` 是实时行权重，整块权重为其补数。残差版取值 (0, 1]，默认 1.0。原版取值 (0, 1)，默认 0.5。启用整块监督时额外记录 `fm`、`decode`，两路共享 A、Z、流时间 u 和状态丢弃掩码。`aux_decode_weight` 控制端点项系数，默认为 4。Safety、Rank、Repair 仅用于 TR-04。
 
-流模型均记录 `fm`、`decode`、`row_fm`、`row_decode` 及总和。Safety、Rank、Repair 仅用于 TR-04。两版的 checkpoint 不可混用。旧残差版配置须将版本名从 `TR-07` 改为 `TR-07-residual`，保留原训练参数和路径。加载旧权重时按 `loss_mode=aligned_residual_flow` 或 `aligned_direct_residual` 识别残差版。只有包含完整训练元数据和优化器状态的快照可用于续训。
+续训要求完整优化器状态和相同的实际监督权重。复现或续训原先两路等权的残差模型时，显式设置 `sampled_step_weight: 0.5`。已有残差权重仍可离线评估和部署。旧残差配置需将版本名从 `TR-07` 改为 `TR-07-residual`，保留原路径。加载时按 `loss_mode=aligned_residual_flow` 或 `aligned_direct_residual` 识别残差版，两版权重不可混用。
 
 ## TR-07 五项消融
 
@@ -46,9 +46,9 @@ TR-01（示范 FM 和可选端点）、TR-02（VLA FM）只允许训练入口显
 | `random_action_cond` | 独立高斯初态，触觉、状态和 A | 积分到动作 | 积分到残差 |
 | `full` 触觉刷新消融 | 复用对应版本的 Full 权重，状态始终实时更新 | 只改变可见触觉 | 只改变可见触觉 |
 
-`direct_residual` 沿用已有配置名。原版的整块和抽样行各计算一次按 Gate 加权的动作端点 MSE，残差版各计算一次残差 MSE。两者都用 `sampled_step_weight` 分配权重，不使用 FM 或 `aux_decode_weight`，分别记录 `action/row_action` 和 `residual/row_residual`。对应的 `loss_mode` 为 `aligned_direct_composite` 和 `aligned_direct_residual`。
+`direct_residual` 也遵循上述实时行权重，不使用 FM 或 `aux_decode_weight`。残差版默认只记录抽样行残差 MSE（`row_residual`），开启整块监督时增加 `residual`。原版记录 Gate 加权的动作端点 MSE（`action`、`row_action`）。对应的 `loss_mode` 分别为 `aligned_direct_residual` 和 `aligned_direct_composite`。
 
-`action_init`、`direct_residual`、`random_action_cond` 在线跳过反演，训练可复用 Full 的冻结计划缓存。随机初态对同一计划的两路监督保持一致，训练时每轮重新采样，验证时固定。部署用 `deploy.frs.noise_seed`（默认 0）、`noise_trial_id`（默认 `default`）和块编号确定初态。配对比较用相同种子和试次标识。
+`action_init`、`direct_residual`、`random_action_cond` 在线跳过反演，训练可复用 Full 的冻结计划缓存。随机初态在同一计划内共享，训练时每轮重新采样，验证时固定。部署用 `deploy.frs.noise_seed`（默认 0）、`noise_trial_id`（默认 `default`）和块编号确定初态。配对比较用相同种子和试次标识。
 
 触觉刷新消融只适用于两版 `full`。部署设置 `deploy.frs.tactile_refresh`，离线用 `--evaluate --eval-tactile-refresh live|frozen|every_6`。三种模式分别逐次更新、冻结在块内首次请求、每 6 行更新一次可见触觉窗口。原版若启用低 Gate 旁路，Gate 使用同一可见窗口。训练期间验证始终使用实时触觉。离线验证只对抽样行评分。
 

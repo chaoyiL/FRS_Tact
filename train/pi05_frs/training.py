@@ -24,7 +24,7 @@ from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches, resolve_tac
 from train.pi05_frs.utils.tactile_gate import (
     gate_weights_from_change, tactile_change_from_tokens, tactile_change_per_wrist_from_tokens,
 )
-from train.pi05_frs.utils.tr_loss import make_train_step
+from train.pi05_frs.utils.tr_loss import make_train_step, sampled_step_weight
 from utils.tacfrs import TRSpec, checkpoint_extra
 from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder, infer_learned_residual_gate
 
@@ -84,6 +84,7 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoc
     """验证用固定的 k。TR-07 训练每次访问重新抽 k，起点索引始终指向同一 A、Z 和 GT。"""
     pairs = data.pairs
     horizon = pairs.manifest["action_horizon"]
+    use_start = not validation and sampled_step_weight(spec, hp) < 1
     for ix, z, a, gt, state in pairs.batches_for_indices(indices, batch_size=hp.get("batch_size", 64)):
         batch = {"vla": a[..., spec.indices], "gt": gt[..., spec.indices]}
         if not spec.residual and not spec.aligned:
@@ -113,7 +114,7 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoc
             batch.update(k=k, live_tactile=live_t, live_state=live_s)
         if spec.residual:
             batch["baseline"] = data.baseline_tokens_for_cache_indices(ix)
-        if not validation:
+        if use_start:
             tactile = data.encode_cache_indices(ix)
             batch.update(state=state, tactile=tactile)
             if spec.uses_tactile_gate:
@@ -189,7 +190,7 @@ def _metadata(config, data, spec):
         "history_stride": data.history_stride,
         "aux_decode_steps": hp.get("aux_decode_steps", 10),
         "aux_decode_solver": hp.get("aux_decode_solver", "fireflow"),
-        "sampled_step_weight": hp.get("sampled_step_weight", 0.5) if spec.aligned else 0.0,
+        "sampled_step_weight": sampled_step_weight(spec, hp),
         "training_configuration": {
             **config,
             "frs_training": {k: v for k, v in hp.items() if k not in ("resume", "resume_from", "output")},
@@ -216,10 +217,17 @@ def _metadata(config, data, spec):
     return extra
 
 
-def _matches_checkpoint(saved, cfg, extra, spec):
+def _matches_checkpoint(saved, cfg, extra, spec, *, evaluate=False):
     """旧 Full 在已通过语义与参数校验后补齐新引入的默认元数据。"""
     decoder = copy.deepcopy(saved["decoder_config"])
     metadata = copy.deepcopy(checkpoint_extra(saved["extra_metadata"]))
+    if spec.predicts_delta:
+        # 顶层是实际权重。续训必须相同，离线验证始终只取实时行。
+        extra = copy.deepcopy(extra)
+        for item in (metadata, extra):
+            item.get("training_configuration", {}).get("frs_training", {}).pop("sampled_step_weight", None)
+            if evaluate:
+                item.pop("sampled_step_weight", None)
     if spec.tr_variant == "full":
         decoder.setdefault("condition_mode", "tactile_state")
         metadata.setdefault("tr_variant", "full")
@@ -271,7 +279,7 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
         snapshot = checkpoint.resolve_checkpoint_snapshot(path)
         model, saved = checkpoint.load_checkpoint(snapshot)
         spec.validate_checkpoint(saved)
-        if not _matches_checkpoint(saved, cfg, extra, spec):
+        if not _matches_checkpoint(saved, cfg, extra, spec, evaluate=evaluate):
             raise ValueError("checkpoint 训练配置或缓存来源与当前实验不一致")
         if evaluate:
             print(json.dumps({"epoch": saved["epoch"], "tr_version": spec.tr_version, "tr_variant": spec.tr_variant,

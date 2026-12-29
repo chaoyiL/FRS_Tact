@@ -53,7 +53,7 @@ train:
     asset_id: insert_0102_train90
     use_quantile_norm: true
   frs_training:
-    # 两版 TR-07 均可设置 sampled_step_weight，默认 0.5，整块权重为其补数。
+    # sampled_step_weight 缺省时，TR-07-residual 仅监督实时行（1.0），TR-07 两路等权（0.5）。
     # TR-07-residual 另用 train/pi05_frs/outputs/insert02/tr07_residual。
     output: train/pi05_frs/outputs/insert02/tr07
     tactile_window_divisor: 5

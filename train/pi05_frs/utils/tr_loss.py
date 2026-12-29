@@ -12,6 +12,13 @@ from utils.tacfrs import TRSpec
 from utils.tr_decoder import TactileConditionedFlowDecoder
 
 
+def sampled_step_weight(spec: TRSpec, training: Mapping[str, Any]) -> float:
+    """残差版默认只监督执行行，原版 TR-07 默认两路等权。"""
+    if not spec.aligned:
+        return 0.0
+    return training.get("sampled_step_weight", 1.0 if spec.predicts_delta else 0.5)
+
+
 def loss_components(
     model: TactileConditionedFlowDecoder,
     batch: Mapping[str, jax.Array],
@@ -23,7 +30,8 @@ def loss_components(
 ) -> dict[str, jax.Array]:
     """返回已加权的各项均值。u 为流时间，k 是独立抽样的执行位置。"""
     a, gt = batch["vla"], batch["gt"]
-    state, tactile = batch["state"], batch["tactile"]
+    beta = sampled_step_weight(spec, training)
+    state, tactile = (batch["state"], batch["tactile"]) if beta < 1 else (None, None)
     if spec.residual:
         delta, logits = model.predict_residual_gate(
             a, tactile, batch["baseline"], state=state, state_keep_mask=keep
@@ -103,9 +111,9 @@ def loss_components(
         return {key: jnp.mean(value) for key, value in terms.items()}
 
     # 两版 TR-07 共用时间对齐、初态和条件分派。Gate 仅用于原版的监督。
-    beta = training.get("sampled_step_weight", 0.5)
     rows = jnp.arange(a.shape[0]), batch["k"]
-    tactile = tactile if spec.uses_tactile else None
+    if not spec.uses_tactile:
+        tactile = None
     live = batch["live_tactile"] if spec.uses_tactile else None
     live_state = batch["live_state"]
     live_gate = effective_gate(batch["live_gate"]) if spec.uses_tactile_gate else None
@@ -115,14 +123,15 @@ def loss_components(
             return jnp.mean(jnp.square(pred - (demo - plan)))
         return jnp.mean(flow.mixed_endpoint_mse(g, wrist_mse(pred, demo), wrist_mse(pred, plan)))
 
+    terms = {}
     if not spec.uses_flow:
-        pred0 = model.predict_direct_residual(a, tactile, state, keep)
-        predk = model.predict_direct_residual(a, live, live_state, keep)
         key = spec.output_target
-        return {
-            key: (1 - beta) * endpoint(pred0, gt, a, gate),
-            f"row_{key}": beta * endpoint(predk[rows], gt[rows], a[rows], live_gate),
-        }
+        if beta < 1:
+            pred0 = model.predict_direct_residual(a, tactile, state, keep)
+            terms[key] = (1 - beta) * endpoint(pred0, gt, a, gate)
+        predk = model.predict_direct_residual(a, live, live_state, keep)
+        terms[f"row_{key}"] = beta * endpoint(predk[rows], gt[rows], a[rows], live_gate)
+        return terms
 
     base = batch["flow_base"]
     if gt.shape != base.shape:
@@ -135,24 +144,24 @@ def loss_components(
 
     plan_args = {"plan": a} if spec.uses_plan_condition else {}
     opts = dict(state_keep_mask=keep, num_steps=steps, solver=solver, **plan_args)
-    fm = flow.flow_matching_loss_per_sample(
-        model, base, target, u, tactile, state=state, state_keep_mask=keep, **plan_args,
-    )
-    end = flow.decode_actions(model, base, tactile, state=state, **opts)
+    if beta < 1:
+        fm = flow.flow_matching_loss_per_sample(
+            model, base, target, u, tactile, state=state, state_keep_mask=keep, **plan_args,
+        )
+        end = flow.decode_actions(model, base, tactile, state=state, **opts)
+        terms["fm"] = (1 - beta) * jnp.mean(fm)
+        terms["decode"] = (1 - beta) * decode_weight * endpoint(end, gt, a, gate)
     time = u[:, None, None]
     x = (1 - time) * base + time * live_target
     live_v = model(x, u, live, state=live_state, state_keep_mask=keep, **plan_args)[rows]
     live_end = flow.decode_actions(model, base, live, state=live_state, **opts)[rows]
-    return {
-        "fm": (1 - beta) * jnp.mean(fm),
-        "decode": (1 - beta) * decode_weight * endpoint(end, gt, a, gate),
-        "row_fm": beta * jnp.mean(jnp.square(live_v - (live_target - base)[rows])),
-        "row_decode": beta * decode_weight * endpoint(live_end, gt[rows], a[rows], live_gate),
-    }
+    terms["row_fm"] = beta * jnp.mean(jnp.square(live_v - (live_target - base)[rows]))
+    terms["row_decode"] = beta * decode_weight * endpoint(live_end, gt[rows], a[rows], live_gate)
+    return terms
 
 
 def make_train_step(spec: TRSpec, training: Mapping[str, Any], state_dropout_rate: float):
-    """共享两个分支的流时间与状态丢弃掩码，位置抽样由数据端独立完成。"""
+    """每个样本使用同一流时间与状态丢弃掩码，位置抽样由数据端独立完成。"""
     @nnx.jit
     def step(model, optimizer, batch, key):
         time_key, state_key = jax.random.split(key)

@@ -1,4 +1,5 @@
 """TR-07 训练分派、噪声与触觉历史对齐。"""
+import dataclasses
 import unittest
 from unittest import mock
 
@@ -6,9 +7,10 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 
-from train.pi05_frs.training import batches
+from train.pi05_frs.tools.train_frs import DEFAULT_CONFIG, load_config, validate_config
+from train.pi05_frs.training import _matches_checkpoint, batches
 from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches
-from train.pi05_frs.utils.tr_loss import loss_components
+from train.pi05_frs.utils.tr_loss import loss_components, sampled_step_weight
 from utils.tacfrs import TRSpec, TR_VARIANTS
 from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
@@ -68,7 +70,7 @@ class TrainingVariantTest(unittest.TestCase):
                     np.testing.assert_allclose(left[name], right[name], rtol=1e-6)
 
     def test_both_direct_heads_skip_flow_and_use_their_own_targets(self):
-        for version, key in (("TR-07", "action"), ("TR-07-residual", "residual")):
+        for version in ("TR-07", "TR-07-residual"):
             with self.subTest(version=version):
                 spec = TRSpec(version, 1, 9, "direct_residual")
                 _, batch = next(batches(FakeData(), np.array([1]), spec, {}, rng=np.random.default_rng(3)))
@@ -78,10 +80,15 @@ class TrainingVariantTest(unittest.TestCase):
                      mock.patch("train.pi05_frs.utils.tr_loss.flow.flow_matching_loss_per_sample", side_effect=AssertionError):
                     result = loss_components(model, batch, spec=spec, training={},
                                              u=jnp.array([0.5]), keep=jnp.array([True]))
-                self.assertEqual(set(result), {key, f"row_{key}"})
-                # 起点 Gate 低、实时 Gate 高，原版分别监督 A=0.2、G=0.5，残差版都监督 0.3。
-                self.assertAlmostEqual(float(result[key]), .5 * (.2 if version == "TR-07" else .3) ** 2)
-                self.assertAlmostEqual(float(result[f"row_{key}"]), .5 * (.5 if version == "TR-07" else .3) ** 2)
+                if spec.predicts_delta:
+                    model.predict_direct_residual.assert_called_once()
+                    self.assertEqual(set(result), {"row_residual"})
+                    self.assertAlmostEqual(float(result["row_residual"]), .3 ** 2)
+                else:
+                    # 起点 Gate 低、实时 Gate 高，分别监督 A=0.2 和 G=0.5。
+                    self.assertEqual(set(result), {"action", "row_action"})
+                    self.assertAlmostEqual(float(result["action"]), .5 * .2 ** 2)
+                    self.assertAlmostEqual(float(result["row_action"]), .5 * .5 ** 2)
 
     def test_aligned_flows_use_the_current_gate_only_on_the_sampled_row(self):
         for version in ("TR-07", "TR-07-residual"):
@@ -93,6 +100,7 @@ class TrainingVariantTest(unittest.TestCase):
                     data = FakeData()
                     if spec.predicts_delta:
                         data.baseline_tokens_for_cache_indices = mock.Mock(side_effect=AssertionError)
+                        data.encode_cache_indices = mock.Mock(side_effect=AssertionError)
                     _, batch = next(batches(data, np.array([1]), spec, {}, rng=np.random.default_rng(3)))
                     base = batch["flow_base"]
                     self.assertEqual("gate" in batch, not spec.predicts_delta)
@@ -113,18 +121,77 @@ class TrainingVariantTest(unittest.TestCase):
                         return jnp.zeros_like(x)
 
                     with mock.patch("train.pi05_frs.utils.tr_loss.flow.decode_actions",
-                                    return_value=jnp.zeros_like(base)):
+                                    return_value=jnp.zeros_like(base)) as decode:
                         result = loss_components(velocity, batch, spec=spec, training={},
                                                  u=jnp.array([.5]), keep=jnp.array([True]))
-                    self.assertEqual(set(result), {"fm", "decode", "row_fm", "row_decode"})
                     target = np.full_like(base, .3 if spec.predicts_delta else .35)
                     np.testing.assert_allclose(seen[0], .5 * (base + target), atol=1e-6)
-                    if not spec.predicts_delta:
+                    if spec.predicts_delta:
+                        self.assertNotIn("tactile", batch)
+                        self.assertNotIn("state", batch)
+                        self.assertEqual(len(seen), 1)
+                        decode.assert_called_once()
+                        self.assertEqual(set(result), {"row_fm", "row_decode"})
+                        self.assertAlmostEqual(float(result["row_decode"]), 4 * .3**2, places=6)
+                    else:
+                        self.assertEqual(set(result), {"fm", "decode", "row_fm", "row_decode"})
                         target[0, batch["k"][0]] = .5
-                    np.testing.assert_allclose(seen[1], .5 * (base + target), atol=1e-6)
-                    mse = .3**2 if spec.predicts_delta else (.2**2 + .5**2) / 2
-                    self.assertAlmostEqual(float(result["decode"]), 2 * mse, places=6)
-                    self.assertAlmostEqual(float(result["row_decode"]), 2 * (.3 if spec.predicts_delta else .5)**2, places=6)
+                        np.testing.assert_allclose(seen[1], .5 * (base + target), atol=1e-6)
+                        self.assertAlmostEqual(float(result["decode"]), .2**2 + .5**2, places=6)
+                        self.assertAlmostEqual(float(result["row_decode"]), 2 * .5**2, places=6)
+
+    def test_row_only_scores_only_selected_output_and_uses_live_conditions(self):
+        spec = TRSpec("TR-07-residual", 1, 9)
+        kwargs = dict(spec=spec, u=jnp.array([.3, .8]), keep=jnp.array([True, False]))
+        data = FakeData()
+        for hp in ({}, {"sampled_step_weight": 1.0}, {"sampled_step_weight": .5}):
+            with self.subTest(hp=hp):
+                _, batch = next(batches(data, np.array([1, 2]), spec, hp, rng=np.random.default_rng(0)))
+                batch["k"] = np.array([0, 2])
+                batch["live_state"][:] = 7
+                # 未抽中的行带很大的误差，只有起点整块项会计入它们。
+                pred = np.full_like(batch["vla"], 100.)
+                pred[[0, 1], batch["k"]] = 0.
+                model = mock.Mock(return_value=pred)
+                with mock.patch("train.pi05_frs.utils.tr_loss.flow.decode_actions", return_value=pred) as decode:
+                    result = loss_components(model, batch, training=hp, **kwargs)
+                beta = hp.get("sampled_step_weight", 1.)
+                self.assertEqual(model.call_count, 1 if beta == 1 else 2)
+                self.assertEqual(decode.call_count, model.call_count)
+                for call in (model.call_args, decode.call_args):
+                    self.assertIs(call.args[2], batch["live_tactile"])
+                    self.assertIs(call.kwargs["state"], batch["live_state"])
+                self.assertAlmostEqual(float(result["row_decode"]), beta * 4 * .3**2, places=6)
+                self.assertAlmostEqual(float(result["row_fm"]), beta * (4 - .3)**2, places=4)
+                if beta < 1:
+                    self.assertGreater(float(result["decode"]), 1000.)
+
+    def test_row_weight_config_and_checkpoint_identity(self):
+        cfg = load_config(DEFAULT_CONFIG)
+        cfg["tr_version"] = "TR-07-residual"
+        spec = TRSpec.from_config(cfg)
+        self.assertEqual(sampled_step_weight(spec, {}), 1.)
+        hp = cfg["frs_training"]
+        for weight in (.5, 1.):
+            hp["sampled_step_weight"] = weight
+            validate_config(cfg, check_paths=False)
+        for weight in (0., 1.01):
+            hp["sampled_step_weight"] = weight
+            with self.assertRaisesRegex(ValueError, "sampled_step_weight"):
+                validate_config(cfg, check_paths=False)
+        cfg["tr_version"] = "TR-07"
+        hp["sampled_step_weight"] = 1.
+        with self.assertRaisesRegex(ValueError, "sampled_step_weight"):
+            validate_config(cfg, check_paths=False)
+
+        decoder = self.model().config
+        current = {**spec.metadata, "sampled_step_weight": 1., "training_configuration": {"frs_training": {"seed": 42}}}
+        old = {**spec.metadata, "sampled_step_weight": .5, "training_configuration": {"frs_training": {"seed": 42}}}
+        saved = {"decoder_config": dataclasses.asdict(decoder), "extra_metadata": old}
+        self.assertFalse(_matches_checkpoint(saved, decoder, current, spec))
+        self.assertTrue(_matches_checkpoint(saved, decoder, current, spec, evaluate=True))
+        old["training_configuration"]["frs_training"]["seed"] = 43
+        self.assertFalse(_matches_checkpoint(saved, decoder, current, spec, evaluate=True))
 
     def test_random_base_is_stable_per_plan_and_epoch(self):
         spec = TRSpec("TR-07", 1, 9, "random_action_cond")

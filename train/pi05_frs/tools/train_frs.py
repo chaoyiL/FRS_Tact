@@ -947,8 +947,11 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
             raise ValueError("触觉通道顺序与 num_arms 不匹配，源字段差异请用 rename_map")
         if not spec.aligned and "sampled_step_weight" in training:
             raise ValueError("sampled_step_weight 仅适用于 TR-07 和 TR-07-residual")
-        if spec.aligned and not 0 < _number(training, "sampled_step_weight", prefix="frs_training.", default=0.5) < 1:
-            raise ValueError(f"{spec.tr_version} 的 sampled_step_weight 必须在 (0, 1) 内")
+        if spec.aligned and "sampled_step_weight" in training:
+            weight = _number(training, "sampled_step_weight", prefix="frs_training.", default=0.5)
+            if not (0 < weight < 1 or (spec.predicts_delta and weight == 1)):
+                interval = "(0, 1]" if spec.predicts_delta else "(0, 1)"
+                raise ValueError(f"{spec.tr_version} 的 sampled_step_weight 必须在 {interval} 内")
     loss_mode = training.get("loss_mode", "gt")
     from train.pi05_frs.utils.objective_schema import validate_uniform_objective
     validate_uniform_objective(
