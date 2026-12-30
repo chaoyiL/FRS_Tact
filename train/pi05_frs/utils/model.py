@@ -293,45 +293,6 @@ def decode_mse_per_sample(
     return jnp.mean(jnp.square(decoded - target), axis=(1, 2))
 
 
-def gt_supervised_loss_per_sample(
-    model: TactileConditionedFlowDecoder,
-    x_base: Array,
-    gt_action: Array,
-    t: Array,
-    tactile_seq: Array,
-    *,
-    aux_decode_weight: float,
-    aux_decode_steps: int,
-    aux_decode_solver: FlowSolver = "euler",
-    state: Array | None = None,
-    state_keep_mask: Array | None = None,
-) -> Array:
-    """Per-sample ``FM(gt) + λ_aux MSE(decode, gt)``."""
-
-    flow = flow_matching_loss_per_sample(
-        model,
-        x_base,
-        gt_action,
-        t,
-        tactile_seq,
-        state=state,
-        state_keep_mask=state_keep_mask,
-    )
-    if aux_decode_weight == 0.0:
-        return flow
-    decode_mse = decode_mse_per_sample(
-        model,
-        x_base,
-        gt_action,
-        tactile_seq,
-        num_steps=aux_decode_steps,
-        solver=aux_decode_solver,
-        state=state,
-        state_keep_mask=state_keep_mask,
-    )
-    return flow + float(aux_decode_weight) * decode_mse
-
-
 def three_region_effective_gate_weights(
     gate_weights: Array,
     *,

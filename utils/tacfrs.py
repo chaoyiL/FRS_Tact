@@ -11,7 +11,6 @@ METHODS = {
     "TR-07": "aligned_composite",
     "TR-07-residual": "aligned_residual_flow",
 }
-ABLATIONS = {"TR-01": "gt_flow", "TR-02": "vla_flow"}
 TR_VARIANTS = frozenset({"full", "action_init", "direct_residual", "state_only", "random_action_cond"})
 
 
@@ -38,7 +37,7 @@ class TRSpec:
     tr_variant: str = "full"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.tr_version, str) or self.tr_version not in METHODS | ABLATIONS:
+        if not isinstance(self.tr_version, str) or self.tr_version not in METHODS:
             raise ValueError(f"未知的 TacFRS 版本 {self.tr_version!r}")
         if not isinstance(self.tr_variant, str) or self.tr_variant not in TR_VARIANTS:
             raise ValueError(f"未知的 TacFRS 变体 {self.tr_variant!r}")
@@ -50,11 +49,11 @@ class TRSpec:
             raise ValueError("output_dim_per_arm 必须为 9 或 10")
 
     @classmethod
-    def from_config(cls, section: Mapping[str, Any], *, allow_ablation: bool = False) -> "TRSpec":
-        spec = cls(section.get("tr_version"), section.get("num_arms"), section.get("output_dim_per_arm"), section.get("tr_variant", "full"))
-        if spec.tr_version in ABLATIONS and not allow_ablation:
-            raise ValueError(f"{spec.tr_version} 仅供消融实验使用")
-        return spec
+    def from_config(cls, section: Mapping[str, Any]) -> "TRSpec":
+        return cls(
+            section.get("tr_version"), section.get("num_arms"),
+            section.get("output_dim_per_arm"), section.get("tr_variant", "full"),
+        )
 
     @property
     def action_dim(self) -> int:
@@ -148,7 +147,7 @@ class TRSpec:
 
     @property
     def metadata(self) -> dict[str, Any]:
-        loss_mode = (METHODS | ABLATIONS)[self.tr_version]
+        loss_mode = METHODS[self.tr_version]
         if self.tr_variant == "direct_residual":
             loss_mode = "aligned_direct_residual" if self.predicts_delta else "aligned_direct_composite"
         return {

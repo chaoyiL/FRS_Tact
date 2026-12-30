@@ -52,17 +52,6 @@ def loss_components(
     decode_weight = training.get("aux_decode_weight", 4.0)
     steps = training.get("aux_decode_steps", 10)
     solver = training.get("aux_decode_solver", "fireflow")
-    if spec.tr_version == "TR-01":
-        gt_loss = flow.gt_supervised_loss_per_sample(
-            model, batch["z"], gt, u, tactile, state=state, state_keep_mask=keep,
-            aux_decode_weight=decode_weight, aux_decode_steps=steps, aux_decode_solver=solver,
-        )
-        return {"gt_loss": jnp.mean(gt_loss)}
-    if spec.tr_version == "TR-02":
-        vla_loss = flow.flow_matching_loss_per_sample(
-            model, batch["z"], a, u, tactile, state=state, state_keep_mask=keep,
-        )
-        return {"vla_fm": jnp.mean(vla_loss)}
 
     if gt.shape != a.shape or gt.shape[-1] != spec.action_dim:
         raise ValueError("示范和 VLA 必须匹配同一紧凑动作块")

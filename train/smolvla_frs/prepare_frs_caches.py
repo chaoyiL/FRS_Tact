@@ -890,7 +890,7 @@ def prepare_tactile_embeddings_from_config(
     *,
     overwrite: bool = False,
 ) -> Path | None:
-    """Build or resume the tactile embedding cache used by FRS / verify_gt_fm."""
+    """Build or resume the tactile embedding cache used by FRS."""
 
     tactile = config.get("tactile_embedding_cache") or {}
     if not isinstance(tactile, Mapping):

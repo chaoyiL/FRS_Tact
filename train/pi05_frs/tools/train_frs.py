@@ -21,7 +21,7 @@ from packaging.markers import default_environment
 from packaging.requirements import Requirement
 import yaml
 
-from utils.tacfrs import ABLATIONS, TRSpec
+from utils.tacfrs import TRSpec
 
 from train.pi05_frs.utils.path_safety import validate_fresh_output_root
 from train.pi05_frs.utils.path_safety import validate_implicit_resume_root
@@ -197,7 +197,7 @@ def load_config(path: Path) -> dict[str, Any]:
     if "train" in value or "deploy" in value:
         _reject_unknown_keys(value, {"train", "deploy"}, prefix="config")
         value = dict(_mapping(value.get("train"), "train"))
-        spec = TRSpec.from_config(value, allow_ablation=True)
+        spec = TRSpec.from_config(value)
         model = spec.model_config(_mapping(value.get("model"), "model"))
         model.setdefault("tactile_keys", list(spec.tactile_keys))
         model.setdefault("tactile_num_tokens", 2 * spec.num_arms)
@@ -932,7 +932,7 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
 
     spec = None
     if any(key in config for key in ("tr_version", "num_arms", "output_dim_per_arm")):
-        spec = TRSpec.from_config(config, allow_ablation=True)
+        spec = TRSpec.from_config(config)
         legacy_keys = {
             "loss_mode", "loss_action_dim", "supervision_mode", "gate_lambda",
             "composite_fm_target", "composite_decode_target", "low_gate_regression_margin",
@@ -1453,7 +1453,7 @@ def _positive_int(config: Mapping[str, Any], key: str, default: int) -> int:
 
 
 def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, evaluate: bool = False, tactile_refresh: str = "live") -> None:
-    """仅显式消融入口可使用历史单臂配方或 TR-01/02。"""
+    """历史单臂配方需显式启用 ablation，单任务版本直接按配置训练或评估。"""
     if "tr_version" not in config:
         if not ablation or config["frs_training"].get("loss_mode") != COMPOSITE_GATED_LOSS_MODE or evaluate:
             raise ValueError("主链路需使用 configs/tacfrs.yaml 的 train 段")
@@ -1461,9 +1461,9 @@ def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, eval
         _train_historical_ablation(config)
         return
 
-    spec = TRSpec.from_config(config, allow_ablation=ablation)
-    if ablation != (spec.tr_version in ABLATIONS):
-        raise ValueError("--ablation 仅供 TR-01、TR-02 和历史消融实验使用")
+    spec = TRSpec.from_config(config)
+    if ablation:
+        raise ValueError("--ablation 仅用于历史单臂消融")
     if tactile_refresh not in ("live", "frozen", "every_6"):
         raise ValueError("非法触觉刷新模式")
     if tactile_refresh != "live" and (not evaluate or not spec.aligned or spec.tr_variant != "full"):
@@ -1604,16 +1604,15 @@ def main() -> None:
     mode.add_argument("--check-schema", action="store_true", help="仅校验训练配置，无需 GPU 或数据")
     mode.add_argument("--evaluate", action="store_true", help="读取 output/best 并离线评估")
     parser.add_argument("--eval-tactile-refresh", choices=("live", "frozen", "every_6"), default=None)
-    parser.add_argument("--ablation", action="store_true", help="使用 TR-01/02 或历史单臂消融")
+    parser.add_argument("--ablation", action="store_true", help="使用历史单臂消融配方")
     parser.add_argument("--print-output", action="store_true")
     args = parser.parse_args()
     if args.eval_tactile_refresh is not None and not args.evaluate:
         parser.error("--eval-tactile-refresh 仅与 --evaluate 合用")
     config = load_config(args.config)
     if "tr_version" in config:
-        spec = TRSpec.from_config(config, allow_ablation=args.ablation)
-        if args.ablation != (spec.tr_version in ABLATIONS):
-            parser.error("--ablation 仅用于消融版本")
+        if args.ablation:
+            parser.error("--ablation 仅用于历史单臂消融")
     elif not args.ablation or config.get("frs_training", {}).get("loss_mode") != COMPOSITE_GATED_LOSS_MODE:
         parser.error("请使用包含 train 段的 configs/tacfrs.yaml，历史消融需显式启用 --ablation")
     if args.check_schema:

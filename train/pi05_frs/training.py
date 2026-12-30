@@ -338,7 +338,7 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
         metrics = {f"train_loss_{k}": v / len(train) for k, v in totals.items()}
         if epoch % hp.get("eval_every", 5) == 0 or epoch == epochs:
             metrics.update(validate(model))
-            score = metrics["val_mse_vla" if spec.tr_version == "TR-02" else "val_mse_gt"]
+            score = metrics["val_mse_gt"]
             metrics["selection_mse"] = score
             if score < best:
                 checkpoint.save_checkpoint(output / "best", model, epoch=epoch, metrics=metrics,

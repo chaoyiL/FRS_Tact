@@ -1,6 +1,6 @@
 # π0.5 历史单手 FRS 的 decode 与 FM 目标消融
 
-本页记录历史配方，模板为 [ablation_right.yaml](configs/ablation_right.yaml)。通过训练入口复跑时显式传入 `--ablation`。当前单任务版本及 TR-01、TR-02 消融见[训练说明](README.md)。
+本页记录历史配方，模板为 [ablation_right.yaml](configs/ablation_right.yaml)。通过训练入口复跑时显式传入 `--ablation`。当前单任务版本见[训练说明](README.md#tr-07-五项消融)。
 
 2026-09-17 新增完整去掉触觉自适应监督的独立复跑：
 `outputs/pi05_frs_insert02_all_gt_ablation_20260917`。

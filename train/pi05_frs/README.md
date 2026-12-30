@@ -20,7 +20,7 @@
 
 每腕顺序为位置 3 维、旋转 6 维、夹爪 1 维。9 维网络的输入、输出和动作监督都排除夹爪。双臂 VLA 若带 12 维填充，在相应段显式设置 `model.action_dim: 32`。填充不参与 TR 训练，部署保留 VLA 的值。默认 `camera0` 对应左腕、`camera1` 对应右腕。换臂数时同步使用匹配的 VLA 权重、归一化统计、数据和相机来源。
 
-TR-01（示范 FM 和可选端点）、TR-02（VLA FM）只允许训练入口显式指定 `--ablation`。TR-03、TR-05 不可选。历史单臂消融见 [v2](ABLATION.md) 与 [v4](UNIFORM_LOSS.md)。[四任务共享训练](SHARED_FOUR_TASKS.md)另有原生缓存和活动腕掩码，使用独立入口。
+历史单臂消融见 [v2](ABLATION.md) 与 [v4](UNIFORM_LOSS.md)，复跑这些配方时才使用 `--ablation`。[四任务共享训练](SHARED_FOUR_TASKS.md)另有原生缓存和活动腕掩码，使用独立入口。
 
 ## 两版 TR-07 的目标和时间对齐
 
@@ -35,7 +35,7 @@ TR-01（示范 FM 和可选端点）、TR-02（VLA FM）只允许训练入口显
 
 ## TR-07 五项消融
 
-在 [同一份配置](../../configs/tacfrs.yaml) 的 `train` 和 `deploy` 段分别选择 `tr_version` 和 `tr_variant`。两版均支持下表所有设置。每个版本和训练变体使用独立的 `train.frs_training.output`，部署时选择与权重相符的版本、变体、臂数和维度，并修改 `deploy.frs.checkpoint`。这里只用普通训练入口，`--ablation` 保留给 TR-01、TR-02 和历史单臂配方。
+在 [同一份配置](../../configs/tacfrs.yaml) 的 `train` 和 `deploy` 段分别选择 `tr_version` 和 `tr_variant`。两版均支持下表所有设置，使用普通训练入口。部署时选择与权重相符的版本、变体、臂数和维度，并修改 `deploy.frs.checkpoint`。
 
 | `tr_variant` | 初态和网络条件 | 原版 `TR-07` | 残差版 `TR-07-residual` |
 | --- | --- | --- | --- |
@@ -50,7 +50,9 @@ TR-01（示范 FM 和可选端点）、TR-02（VLA FM）只允许训练入口显
 
 `action_init`、`direct_residual`、`random_action_cond` 在线跳过反演，训练可复用 Full 的冻结计划缓存。随机初态在同一计划内共享，训练时每轮重新采样，验证时固定。部署用 `deploy.frs.noise_seed`（默认 0）、`noise_trial_id`（默认 `default`）和块编号确定初态。配对比较用相同种子和试次标识。
 
-触觉刷新消融只适用于两版 `full`。部署设置 `deploy.frs.tactile_refresh`，离线用 `--evaluate --eval-tactile-refresh live|frozen|every_6`。三种模式分别逐次更新、冻结在块内首次请求、每 6 行更新一次可见触觉窗口。原版若启用低 Gate 旁路，Gate 使用同一可见窗口。训练期间验证始终使用实时触觉。离线验证只对抽样行评分。
+五项消融均可离线计算误差。每个版本分别训练 `full` 和四个非默认变体，使用独立的 `train.frs_training.output`。对各自的 `best` 执行 `--evaluate`，固定验证集、动作通道和种子以便比较。触觉刷新只需复用 `full` 的权重，合计 5 份权重、7 组评估（含实时对照）。
+
+触觉刷新消融只适用于两版 `full`。部署设置 `deploy.frs.tactile_refresh`，离线用 `--evaluate --eval-tactile-refresh live|frozen|every_6`。离线评估时，执行行 k 对应的触觉窗口分别截至第 k 行、第 0 行或第 `(k // 6) * 6` 行，状态始终取第 k 行。部署冻结模式取块内首次请求的触觉，原版若启用低 Gate 旁路，Gate 使用同一可见窗口。训练期间验证始终使用实时触觉。离线验证只对抽样行评分。
 
 ## 训练和离线验证
 
