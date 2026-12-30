@@ -1,0 +1,60 @@
+# T1 TacFRS，每个新转向请求都用实时腕部图像判断。
+deploy:
+  tr_version: TR-07-residual
+  tr_variant: full
+  num_arms: 2
+  output_dim_per_arm: 9
+  checkpoint: ../../checkpoints/model/pi05_task1_0902_8k
+  seed: 0
+  num_steps: 10
+  task: 0
+  model:
+    action_horizon: 50
+    paligemma_variant: gemma_2b_lora
+    action_expert_variant: gemma_300m_lora
+    empty_cameras: []
+  norm_stats:
+    dir: ../../checkpoints/model/pi05_task1_0902_8k/assets
+    asset_id: pick_0102
+    use_quantile_norm: true
+  frs:
+    enabled: true
+    checkpoint: ../../checkpoints/model/TacFRS-TR07-four-tasks-d285331/checkpoints/T1/residual/full/best
+    tactile_encoder_checkpoint: ../../checkpoints/encoder/encoder_ckpt_0824
+    tactile_window_divisor: 5
+    history_stride: 3
+    tactile_refresh: live
+    reverse_steps: 50
+    reverse_solver: slerpflow
+    decode_steps: 10
+    decode_solver: fireflow
+    verify_source_checkpoint_fingerprint: false
+    max_normalized_action_abs: 8.0
+    max_normalized_delta_rms: 4.0
+    hard_low_gate_bypass: false
+    max_normalized_residual_abs: 0.5
+  connection:
+    address: 127.0.0.1
+    port: 26421
+    add_port: true
+    observation_timeout_s: 30.0
+    action_ack_timeout_s: 30.0
+    token_env: VB_ROBOT_TOKEN
+    require_token: true
+  observation:
+    data_type: vitac
+    language_prompt: Firstly, use the left hand to pick up the blue tube, and then use the right hand to pick up the green tube.
+    no_state_obs_mode: false
+  control:
+    control_frequency: 10.0
+    action_horizon: 50
+    steps_per_inference: 50
+  runtime:
+    auto_start: false
+    warmup_runs: 1
+    max_iterations: 0
+  logging:
+    save_observations: true
+    output_dir: grasp_readiness/outputs/frs
+    save_every: 1
+    queue_size: 32

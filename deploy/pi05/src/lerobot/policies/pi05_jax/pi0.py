@@ -1,6 +1,6 @@
 # Vendored from openpi (Apache-2.0), src/openpi/models/pi0.py,
 # commit 15a9616a00943ada6c20a0f158e3adb39df2ccac (2026-06-16).
-# Import paths -> local modules; otherwise unchanged.
+# Import paths use local modules; sampling optionally exposes readiness features.
 
 import logging
 
@@ -65,6 +65,34 @@ def posemb_sincos(
         precision=jax.lax.Precision.HIGHEST,
     )
     return jnp.concatenate([jnp.sin(sinusoid_input), jnp.cos(sinusoid_input)], axis=-1)
+
+
+def _readiness_features(observation, prefix_tokens, prefix_output, prefix_mask):
+    """拼接左右腕局部视觉特征、最后有效融合 token 和 20 维归一化状态。"""
+    image_keys = tuple(observation.images)
+    expected = ("left_wrist_0_rgb", "right_wrist_0_rgb")
+    if len(image_keys) != 2 or set(image_keys) != set(expected):
+        raise ValueError("readiness features require both wrist images")
+    if observation.tokenized_prompt is None or observation.tokenized_prompt_mask is None:
+        raise ValueError("readiness features require a tokenized prompt")
+    if (
+        prefix_tokens.shape != prefix_output.shape
+        or prefix_tokens.shape[-1] != 2048
+        or prefix_tokens.shape[1] - observation.tokenized_prompt.shape[1] != 512
+        or observation.state.shape[-1] < 20
+    ):
+        raise ValueError("readiness features require the dual-arm pi0.5 2048D prefix and 20D state")
+
+    batch_size = prefix_tokens.shape[0]
+    local = []
+    for key in expected:
+        offset = image_keys.index(key) * 256
+        patches = prefix_tokens[:, offset : offset + 256].reshape(batch_size, 16, 16, 2048)
+        local.append(patches[:, 8:12, 7:9].astype(jnp.float32).mean(axis=(1, 2)))
+    last = jnp.max(jnp.where(prefix_mask, jnp.arange(prefix_mask.shape[1]), -1), axis=1)
+    fused = prefix_output[jnp.arange(batch_size), last].astype(jnp.float32)
+    state = observation.state[:, :20].astype(jnp.float32)
+    return jnp.stack([jnp.concatenate((side, fused, state), axis=-1) for side in local], axis=1)
 
 
 class Pi0(_model.BaseModel):
@@ -228,7 +256,8 @@ class Pi0(_model.BaseModel):
         *,
         num_steps: int | at.Int[at.Array, ""] = 10,
         noise: at.Float[at.Array, "b ah ad"] | None = None,
-    ) -> _model.Actions:
+        return_readiness: bool = False,
+    ) -> _model.Actions | tuple[_model.Actions, jax.Array]:
         observation = _model.preprocess_observation(
             None, observation, train=False, image_keys=self.image_keys
         )
@@ -243,7 +272,13 @@ class Pi0(_model.BaseModel):
         prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
         prefix_attn_mask = make_attn_mask(prefix_mask, prefix_ar_mask)
         positions = jnp.cumsum(prefix_mask, axis=1) - 1
-        _, kv_cache = self.PaliGemma.llm([prefix_tokens, None], mask=prefix_attn_mask, positions=positions)
+        (prefix_out, _), kv_cache = self.PaliGemma.llm(
+            [prefix_tokens, None], mask=prefix_attn_mask, positions=positions
+        )
+        readiness = (
+            _readiness_features(observation, prefix_tokens, prefix_out, prefix_mask)
+            if return_readiness else None
+        )
 
         def step(carry):
             x_t, time = carry
@@ -285,4 +320,17 @@ class Pi0(_model.BaseModel):
             return time >= -dt / 2
 
         x_0, _ = jax.lax.while_loop(cond, step, (noise, 1.0))
-        return x_0
+        return (x_0, readiness) if return_readiness else x_0
+
+    def extract_readiness_features(self, observation: _model.Observation) -> jax.Array:
+        """离线提取一次观测的抓取就绪特征，不执行动作采样。"""
+        observation = _model.preprocess_observation(
+            None, observation, train=False, image_keys=self.image_keys
+        )
+        prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
+        (prefix_out, _), _ = self.PaliGemma.llm(
+            [prefix_tokens, None],
+            mask=make_attn_mask(prefix_mask, prefix_ar_mask),
+            positions=jnp.cumsum(prefix_mask, axis=1) - 1,
+        )
+        return _readiness_features(observation, prefix_tokens, prefix_out, prefix_mask)

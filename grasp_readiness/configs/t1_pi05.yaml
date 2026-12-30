@@ -1,0 +1,45 @@
+# T1 视觉策略，模型资产相对本文件解析。分类器和连续帧数由入口单独指定。
+checkpoint: ../../checkpoints/model/pi05_task1_0902_8k
+task: 0
+seed: 0
+num_steps: 10
+model:
+  state_action_profile: dual-arm-20x20
+  state_dim: 20
+  robot_action_dim: 20
+  action_dim: 20
+  action_horizon: 50
+  empty_cameras: []
+  paligemma_variant: gemma_2b_lora
+  action_expert_variant: gemma_300m_lora
+norm_stats:
+  dir: ../../checkpoints/model/pi05_task1_0902_8k/assets
+  asset_id: pick_0102
+  use_quantile_norm: true
+connection:
+  address: 127.0.0.1
+  port: 26421
+  add_port: true
+  observation_timeout_s: 30.0
+  action_ack_timeout_s: 30.0
+  token_env: VB_ROBOT_TOKEN
+  require_token: true
+observation:
+  data_type: vision
+  language_prompt: Firstly, use the left hand to pick up the blue tube, and then use the right hand to pick up the green tube.
+  single_arm_mode: false
+  controlled_arm: null
+  no_state_obs_mode: false
+control:
+  control_frequency: 10.0
+  action_horizon: 50
+  steps_per_inference: 1  # 每个新观测判断一次，整块共用同一个判断。
+runtime:
+  auto_start: false
+  warmup_runs: 1
+  max_iterations: 0
+logging:
+  save_observations: true
+  output_dir: grasp_readiness/outputs/pi05
+  save_every: 1
+  queue_size: 32

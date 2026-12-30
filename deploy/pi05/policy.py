@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import jax
@@ -128,8 +128,9 @@ class Pi05RemotePolicy:
         )
         self._sample_actions = nnx_utils.module_jit(
             self.model.sample_actions,
-            static_argnames=("num_steps",),
+            static_argnames=("num_steps", "return_readiness"),
         )
+        self._readiness_extractor: Any = None
         self._rng: jax.Array | None = None
         self._rng_seed: int | None = None
 
@@ -184,16 +185,51 @@ class Pi05RemotePolicy:
             raise ValueError("unnormalized pi0.5 action contains NaN or Inf")
         return output
 
-    def predict_action_chunk(
+    def _check_readiness_profile(self) -> None:
+        if self.config.state_action_profile != "dual-arm-20x20" or self.config.state_dim != 20:
+            raise ValueError("readiness features require the dual-arm 20D state profile")
+
+    @staticmethod
+    def _readiness_numpy(features: Any, batch_size: int) -> np.ndarray:
+        result = np.asarray(jax.device_get(features), dtype=np.float32)
+        expected = (batch_size, 2, 4116)
+        if result.shape != expected or not np.isfinite(result).all():
+            raise ValueError(f"readiness features must be finite with shape {expected}, got {result.shape}")
+        return result
+
+    def extract_readiness_batch(
+        self, observations: Sequence[Mapping[str, Any]], task: str
+    ) -> np.ndarray:
+        """提取一批双臂观测的就绪特征，返回 float32 (B, 2, 4116)。
+
+        左腕在前。每侧依次为局部视觉 2048 维、融合 token 2048 维和归一化状态 20 维。
+        """
+        self._check_readiness_profile()
+        if not observations:
+            raise ValueError("observations must contain at least one observation")
+        prepared = [self.prepare_observation(observation, task) for observation in observations]
+        batch = jax.tree.map(lambda *values: jnp.concatenate(values, axis=0), *prepared)
+        if self._readiness_extractor is None:
+            self._readiness_extractor = nnx_utils.module_jit(self.model.extract_readiness_features)
+        return self._readiness_numpy(self._readiness_extractor(batch), len(prepared))
+
+    def extract_readiness_features(self, observation: Mapping[str, Any], task: str) -> np.ndarray:
+        """离线提取单次双臂观测的就绪特征，返回 float32 (2, 4116)。"""
+        return self.extract_readiness_batch([observation], task)[0]
+
+    def _predict_action_chunk(
         self,
         observation: Mapping[str, Any],
         task: str,
         *,
         seed: int,
         num_steps: int,
-    ) -> jax.Array:
+        with_readiness: bool,
+    ) -> tuple[jax.Array, np.ndarray | None]:
         if num_steps <= 0:
             raise ValueError("num_steps must be positive")
+        if with_readiness:
+            self._check_readiness_profile()
         prepared = self.prepare_observation(observation, task)
         if self._rng is None:
             self._rng = jax.random.key(seed)
@@ -203,15 +239,45 @@ class Pi05RemotePolicy:
                 f"pi0.5 inference seed changed from {self._rng_seed} to {seed} after sampling started"
             )
         self._rng, sample_rng = jax.random.split(self._rng)
-        actions = self._sample_actions(
-            sample_rng,
-            prepared,
-            num_steps=num_steps,
-        )
+        if with_readiness:
+            actions, features = self._sample_actions(
+                sample_rng, prepared, num_steps=num_steps, return_readiness=True
+            )
+        else:
+            actions = self._sample_actions(sample_rng, prepared, num_steps=num_steps)
+            features = None
         expected = (1, self.config.action_horizon, self.config.action_dim)
         if actions.shape != expected:
             raise ValueError(f"pi0.5 action must have shape {expected}, got {actions.shape}")
+        return actions, None if features is None else self._readiness_numpy(features, 1)[0]
+
+    def predict_action_chunk(
+        self,
+        observation: Mapping[str, Any],
+        task: str,
+        *,
+        seed: int,
+        num_steps: int,
+    ) -> jax.Array:
+        actions, _ = self._predict_action_chunk(
+            observation, task, seed=seed, num_steps=num_steps, with_readiness=False
+        )
         return actions
+
+    def predict_action_chunk_with_readiness(
+        self,
+        observation: Mapping[str, Any],
+        task: str,
+        *,
+        seed: int,
+        num_steps: int,
+    ) -> tuple[jax.Array, np.ndarray]:
+        """从同一次前缀计算返回归一化动作与 float32 (2, 4116) 左右腕特征。"""
+        actions, features = self._predict_action_chunk(
+            observation, task, seed=seed, num_steps=num_steps, with_readiness=True
+        )
+        assert features is not None
+        return actions, features
 
     def reverse_action_chunk(
         self,
