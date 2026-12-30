@@ -483,14 +483,21 @@ def prepare_observation(
 
 
 def prepare_wire_action(
-    action: np.ndarray, observation: Mapping[str, Any], *, held_grippers: frozenset[str]
+    action: np.ndarray,
+    observation: Mapping[str, Any],
+    *,
+    held_grippers: frozenset[str],
+    hold_right_arm: bool = False,
 ) -> np.ndarray:
     """把反归一化后的 (H, 10/20) 动作转为双臂指令，夹爪宽度单位为米。"""
     if action.ndim != 2 or action.shape[1] not in (10, 20):
         raise ValueError(f"expected a 10D or 20D robot action chunk, got {action.shape}")
-    if held_grippers:
+    if held_grippers or hold_right_arm:
         # 只覆盖受控臂。保留原始预测和 FRS 重试缓存，之后再补入闲置左臂的实测开度。
         action = action.copy()
+        if hold_right_arm:
+            # 双臂和单右臂的末 10 维都是右腕。零平移、单位旋转，夹爪独立控制。
+            action[:, -10:-1] = (0, 0, 0, 1, 0, 0, 0, 1, 0)
         if action.shape[1] == 20 and "left" in held_grippers:
             action[:, 9] = GRIPPER_MAX_WIDTH_M
         if "right" in held_grippers:

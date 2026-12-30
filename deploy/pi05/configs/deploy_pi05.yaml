@@ -47,7 +47,7 @@ observation:
   no_state_obs_mode: false
 
 control:
-  keep_gripper_open: false  # 设为 true 时双爪保持张开，按 G 一次交还策略控制。
+  keep_gripper_open: false  # 开启时受控夹爪常开、右臂锁定。L 放行左爪，M 放行右臂移动，R 放行右爪。
   control_frequency: 10.0
   action_horizon: 50
   steps_per_inference: 30

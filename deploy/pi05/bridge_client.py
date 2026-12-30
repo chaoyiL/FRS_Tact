@@ -229,19 +229,21 @@ class RobotBridgeClient:
         action: np.ndarray,
         *,
         trace: dict[str, Any] | None = None,
+        right_arm_mode: str | None = None,
     ) -> None:
-        selected_action = _selected_frs_action(action)
-        serialized_trace = _diagnostic_trace(trace, "trace")
-        self._send(
-            {
-                "type": "frs_steer_action",
-                "chunk_id": _nonnegative_int(chunk_id, "chunk_id"),
-                "request_id": _nonnegative_int(request_id, "request_id"),
-                "action_index": _nonnegative_int(action_index, "action_index"),
-                "action": selected_action,
-                "trace": serialized_trace,
-            }
-        )
+        message = {
+            "type": "frs_steer_action",
+            "chunk_id": _nonnegative_int(chunk_id, "chunk_id"),
+            "request_id": _nonnegative_int(request_id, "request_id"),
+            "action_index": _nonnegative_int(action_index, "action_index"),
+            "action": _selected_frs_action(action),
+            "trace": _diagnostic_trace(trace, "trace"),
+        }
+        if right_arm_mode is not None:
+            if right_arm_mode not in ("hold", "hold_and_replan"):
+                raise ValueError("right_arm_mode must be hold or hold_and_replan")
+            message["right_arm_mode"] = right_arm_mode
+        self._send(message)
 
     def send_action(
         self,

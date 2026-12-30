@@ -151,6 +151,7 @@ def _run_frs(
 ) -> None:
     completed = 0
     previous_chunk_id: int | None = None
+    replan_pending = False
     while max_chunks <= 0 or completed < max_chunks:
         start = bridge.receive_frs_message(observation_timeout_s)
         if not isinstance(start, FRSChunkStart):
@@ -176,7 +177,10 @@ def _run_frs(
         )
         bridge.send_frs_chunk_ready(start.obs_seq, start.chunk_id, _safe_trace(_chunk_trace, ready))
         print(f"[client] FRS chunk {start.chunk_id} ready")
-        sent_actions: dict[int, np.ndarray] = {}
+        if replan_pending:
+            print("[gripper] 新观测已完成规划，右臂已恢复策略控制。", flush=True)
+            replan_pending = False
+        sent_actions: dict[int, tuple[np.ndarray, dict[str, Any]]] = {}
         while True:
             message = bridge.receive_frs_message(observation_timeout_s)
             if isinstance(message, FRSChunkEnd):
@@ -198,19 +202,30 @@ def _run_frs(
             expected = (frs.policy.config.robot_action_dim,)
             if action.shape != expected:
                 raise RuntimeError(f"FRS selected action must have shape {expected}, got {action.shape}")
-            # 同一请求重试必须复用首次下发的动作，即使期间已经解除常开。
+            # 重试时动作与重规划请求必须一起复用。
             if message.request_id not in sent_actions:
-                commands.poll()
-                sent_actions[message.request_id] = prepare_wire_action(
-                    action[np.newaxis, :], message.observation, held_grippers=commands.held_grippers
+                right_arm_mode = commands.poll()
+                # 若 M 所在步被拒绝，本块后续请求仍锁定右臂并请求重规划。
+                if replan_pending:
+                    right_arm_mode = "hold_and_replan"
+                replan_pending = right_arm_mode == "hold_and_replan"
+                wire_action = prepare_wire_action(
+                    action[np.newaxis, :],
+                    message.observation,
+                    held_grippers=commands.held_grippers,
+                    hold_right_arm=right_arm_mode is not None,
                 )[0]
-            wire_action = sent_actions[message.request_id]
+                options: dict[str, Any] = {"trace": _safe_trace(_steer_trace, result, message, wire_action)}
+                if right_arm_mode is not None:
+                    options["right_arm_mode"] = right_arm_mode
+                sent_actions[message.request_id] = wire_action, options
+            wire_action, options = sent_actions[message.request_id]
             bridge.send_frs_steer_action(
                 message.chunk_id,
                 message.request_id,
                 message.action_index,
                 wire_action,
-                trace=_safe_trace(_steer_trace, result, message, wire_action),
+                **options,
             )
             ack = bridge.receive_frs_message(action_ack_timeout_s)
             if not isinstance(ack, FRSSteerAck):
@@ -315,7 +330,7 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
         bridge.send_state("start", obs_seq=obs_seq)
         commands = OperatorCommands(
             keep_gripper_open=section(config, "control").get("keep_gripper_open", False),
-            independent_grippers=frs.spec.predicts_delta and frs.spec.num_arms == 2,
+            single_right_arm=frs.spec.num_arms == 1,
         )
         with commands.listen():
             _run_frs(

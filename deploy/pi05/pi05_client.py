@@ -117,6 +117,8 @@ def run_legacy_loop(
         if command == "q":
             return True
         pending_tilt |= command == "t"
+        # M 在推理中到达时，不放行已用旧观测规划的右腕动作。
+        hold_right_arm = commands.hold_right_arm
         if manual_tilt is not None and pending_tilt and not manual_tilt.active:
             # The preceding legacy chunk has completed at this observation.
             manual_tilt.start(raw_observation)
@@ -139,7 +141,9 @@ def run_legacy_loop(
         if command == "q":
             return True
         pending_tilt |= command == "t"
-        wire_action = prepare_wire_action(action, raw_observation, held_grippers=commands.held_grippers)
+        wire_action = prepare_wire_action(
+            action, raw_observation, held_grippers=commands.held_grippers, hold_right_arm=hold_right_arm,
+        )
         bridge.send_action(wire_action, obs_seq)
         completed += 1
     return False
@@ -235,6 +239,7 @@ def run(
             print("[manual-tilt] The wrist will NOT return upright or resume pi0.5 afterward")
         commands = OperatorCommands(
             keep_gripper_open=section(config, "control").get("keep_gripper_open", False),
+            single_right_arm=observation_config["single_arm_mode"],
             manual_tilt=tilt is not None,
         )
         with commands.listen():

@@ -149,7 +149,7 @@ deploy:
     language_prompt: Firstly, use the hand to pick up the tube and then insert it back.
     no_state_obs_mode: false
   control:
-    keep_gripper_open: true  # 双臂 residual 按 L / R 分别交还左 / 右爪，G 交还全部受控夹爪。
+    keep_gripper_open: true  # L 放行左爪，M 放行右臂移动，R 放行右爪。单右臂任务忽略 L。
     control_frequency: 10.0
     action_horizon: 50
     steps_per_inference: 50  # 每块执行前 N 步后重新推理，取值 1～50。预测长度保持 50。
