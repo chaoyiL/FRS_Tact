@@ -4,9 +4,10 @@ __pycache__/
 *$py.class
 
 # 本地实验目录和补丁备份
+/.tmp_lerobot_audit/
 /decode_tests/
-/experiments/
-/experients/
+experiments/
+experients/
 *.orig
 
 # C extensions
@@ -33,6 +34,7 @@ MANIFEST
 
 # Virtual environments
 .venv/
+/.venv-smolvla-torch/
 venv/
 ENV/
 env/
@@ -44,20 +46,6 @@ env/
 # Unit test / coverage
 .pytest_cache/
 tests/
-# 纳入正式测试，保留本机实验测试目录的忽略规则。
-!/tests/
-/tests/*
-!/tests/__init__.py
-!/tests/README.md
-!/tests/pi05/
-!/tests/pi05_frs/
-!/tests/rdp/
-!/tests/deco/
-!/tests/smolvla/
-!/tests/baseline_state/
-/tests/baseline_state/*
-!/tests/baseline_state/__init__.py
-!/tests/baseline_state/test_deployment_handshake.py
 .coverage
 .coverage.*
 htmlcov/
