@@ -1,4 +1,4 @@
-"""π0.5 单任务 TacFRS 的训练、权重和部署契约。此模块不导入 JAX。"""
+"""π0.5 单任务 TacFRS 的训练、权重和部署契约。主链路为 TR-07-residual，TR-07 仅供历史对照。"""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -65,7 +65,7 @@ class TRSpec:
 
     @property
     def residual(self) -> bool:
-        """TR-06 的直接残差与门控头，跳过反演。"""
+        """仅表示 TR-06 的直接残差与门控头。判断 TR-07-residual 使用 predicts_delta。"""
         return self.tr_version == "TR-06"
 
     @property

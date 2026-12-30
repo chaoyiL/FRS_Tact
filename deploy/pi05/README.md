@@ -2,6 +2,25 @@
 
 客户端从本地 YAML 加载模型，在鉴权后的 WebSocket 连接上先发送 `config`。服务端校验收到的推理参数，绑定同一连接后才初始化设备并发送预热观测。客户端完成预热后，等待操作者按 Enter 发送 START。两端都要更新到这一版协议。
 
+## 四任务和消融
+
+在仓库根目录用同一份 [configs/tacfrs.yaml](../../configs/tacfrs.yaml) 切换任务。下列示例只做离线检查。
+
+```bash
+bash deploy/pi05/scripts/start_task.sh T1 pi05 --check
+bash deploy/pi05/scripts/start_task.sh T2 --check
+bash deploy/pi05/scripts/start_task.sh T3 residual --ablation state_only --check
+bash deploy/pi05/scripts/start_task.sh T4 residual --check
+```
+
+**四任务默认使用 `TR-07-residual`。** 省略策略名等同于传入 `residual`。显式传 `pi05` 选择纯视觉。原版 `TR-07`（`gate`）已基本弃用，只用于历史复现和对照，后续可能移除。
+
+运行 `start_task.sh` 时，用 `--check` 查看客户端的 `tacfrs` 和 `variant`。默认应显示 `tacfrs=TR-07-residual variant=full`。服务端 `--mode frs` 只指定通信模式。
+
+`deploy.tasks` 保存每个任务的臂数、π0.5 路径、归一化资产名和提示词。普通 TacFRS 权重位于 `<tr07_root>/<任务>/<策略>/full/best`。配置在内存中组合，启动和检查都读取同一份 `deploy.control`、`connection`、`runtime` 和日志设置。修改后重启客户端生效。
+
+T3 的 `--ablation` 可选 `full`、`action_init`、`direct_residual`、`state_only`、`random_action_cond`、`full_frozen`、`full_every_6`。将前五个模型的权重目录或符号链接按同名放在 `deploy.tasks.T3.ablation_root` 下。最后两项复用该目录的 `full`。省略 `--ablation` 时使用普通四任务权重。详见[运行指令](../../TASK_RUN_COMMANDS.md)。
+
 ## 右臂 Insert
 
 在客户端仓库根目录先做离线检查。它会解析配置、打印握手字段并核对权重目录和归一化文件，不加载模型、不连接机器人。
@@ -161,14 +180,9 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 
 要调整每次重新推理前执行的步数，只改[单任务配置](../../configs/tacfrs.yaml)中的 `deploy.control.steps_per_inference`（整数 1～50）。默认预测 50 步，服务端依次请求配置步数的触觉修正动作，然后用新观测开始下一块。10 Hz 下执行 20 步名义上约 2 秒，实际间隔还受推理和通信耗时影响。设为 50 可执行整块。保持模型和控制两处 `action_horizon` 为 50。使用支持短块的 `vb3_robot_server` 后，步数由客户端连接时发送，改值后重新建立会话即可。
 
-[统一配置](../../configs/tacfrs.yaml)默认部署原版 TR-07。切换版本时同时修改同一文件中的 `deploy.tr_version` 和 `deploy.frs.checkpoint`。训练段独立生效。下表两份快照均对应 `deploy.tr_variant: full`。两版均支持[模型变体与触觉刷新](../../train/pi05_frs/README.md#tr-07-消融)。两项残差损失消融也使用 `full`，部署只需切换到对应的残差权重。
+`start_task.sh T3` 默认读取[统一配置](../../configs/tacfrs.yaml)的 `deploy` 段，使用 `insert_01` 上训练的 `TR-07-residual` Full 权重。若要部署默认训练段的 `insert_02` 结果，请用 `--frs-checkpoint` 指定对应的 `best` 或 `last`。
 
-| `deploy.tr_version` | Insert02 单右臂第 40 轮推理快照，相对 YAML 目录 | 归一化动作 |
-| --- | --- | --- |
-| `TR-07` | `../checkpoints/model/pi05_frs_insert02_tr07_epoch40` | 直接采用解码动作 |
-| `TR-07-residual` | `../checkpoints/model/pi05_frs_insert02_tr07_residual_epoch40` | 冻结的 VLA 动作加解码残差 |
-
-快照需在本机提供，也可指定[训练](../../train/pi05_frs/README.md)得到的 `best` 或 `last`。加载时同时核对训练目标、臂数、动作通道和解码器规格。历史残差快照的版本名为 `TR-07` 且 `loss_mode=aligned_residual_flow`，需显式选择 `TR-07-residual`。切换旧的残差配置时保留原权重路径，更新版本名。
+切换版本或[消融变体](../../train/pi05_frs/README.md#tr-07-消融)时，保持策略、变体和权重一致。两项残差损失消融都使用 `full`。加载时核对训练目标、臂数、动作通道和解码器规格。旧快照的 `tr_version` 即使标为 `TR-07`，若 `loss_mode` 为 `aligned_residual_flow` 或 `aligned_direct_residual`，部署仍选 `residual`。
 
 `num_arms` 为 1 或 2，`output_dim_per_arm` 为 9 或 10。每臂输出 9 维时，
 位置和旋转默认使用 TacFRS 修正，夹爪沿用 VLA。输出 10 维时，夹爪也使用 TacFRS 修正。
@@ -176,7 +190,7 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 
 需要暂时覆盖夹爪目标时，见[保持夹爪张开与手动解除](#保持夹爪张开与手动解除)。
 
-两版 TR-07 都在块内固定 VLA 计划 A 和该变体的初态。每次请求按变体读取可见的触觉历史与当前状态，按上表得到动作后，统一将相对 A 的差逐维限幅到 `±frs.max_normalized_residual_abs`（默认 ±0.5）。客户端只取本次请求的第 `action_index` 行，再反归一化。相同请求重试时返回缓存结果。
+两版 TR-07 都在块内固定 VLA 计划 A 和该变体的初态。每次请求按变体读取可见的触觉历史与当前状态。残差版将解码残差加回 A，原版直接解码动作。两者都将相对 A 的差逐维限幅到 `±frs.max_normalized_residual_abs`（默认 ±0.5）。客户端只取本次请求的第 `action_index` 行，再反归一化。相同请求重试时返回缓存结果。
 `frs.hard_low_gate_bypass` 仅单臂 TR-04 和使用触觉条件的单臂原版 TR-07 可开启，默认为关闭。`state_only` 不允许开启旁路。开启后，低 Gate 时直接采用 VLA。
 `deploy.frs.temporal_ensemble_coeff` 只用于 TR-04 和 TR-06，两版 TR-07 都会从生效配置中移除该字段。
 

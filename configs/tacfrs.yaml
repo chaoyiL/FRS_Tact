@@ -1,7 +1,8 @@
-# 单任务 TacFRS。训练路径相对仓库根目录。训练数据映射仅用于训练。部署时相机由机器人服务端指定。
+# 单任务 TacFRS 主链路为 TR-07-residual。原版 TR-07（Gate）仅保留用于历史复现，后续可能移除。
+# 训练路径相对仓库根目录。训练数据映射仅用于训练。部署时相机由机器人服务端指定。
 train:
-  tr_version: TR-07  # TR-04 / TR-06 / TR-07（原版）/ TR-07-residual（残差版）
-  tr_variant: full  # 两版 TR-07 均支持 full / action_init / direct_residual / state_only / random_action_cond
+  tr_version: TR-07-residual
+  tr_variant: full  # full / action_init / direct_residual / state_only / random_action_cond
   num_arms: 1
   output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
   checkpoint: checkpoints/model/pi05_task3_0830_1w
@@ -57,8 +58,7 @@ train:
     # sampled_step_weight 缺省时，TR-07-residual 仅监督实时行（1.0），TR-07 两路等权（0.5）。
     # T3 残差版 full 的两项损失消融见 train/pi05_frs/configs/t3_residual_full.yaml。
     # 两组均显式设置 sampled_step_weight: 0.5。L1 改 live_supervision: all（默认 row），L2 仅改 aux_decode_weight: 0。
-    # TR-07-residual 另用 train/pi05_frs/outputs/insert02/tr07_residual。
-    output: train/pi05_frs/outputs/insert02/tr07
+    output: train/pi05_frs/outputs/insert02/tr07_residual
     tactile_window_divisor: 5
     history_stride: 3
     aux_decode_weight: 4.0
@@ -97,11 +97,33 @@ train:
 
 # 部署独立读取此段。相对资产路径以本文件所在目录为基准。
 deploy:
-  tr_version: TR-07  # TR-04 / TR-06 / TR-07（原版）/ TR-07-residual（残差版）
-  tr_variant: full  # 两版 TR-07 均支持 full / action_init / direct_residual / state_only / random_action_cond
-  num_arms: 1
+  # 四任务入口默认选 residual（TR-07-residual），仅显式传 gate 时选旧版 TR-07。
+  # 各任务在这里选择资产和提示词，共用下方 control、connection、runtime 等参数。
+  tasks:
+    shared_checkpoint: ../checkpoints/model/4_ckpt
+    tr07_root: ../checkpoints/model/TacFRS-TR07-four-tasks-d285331/checkpoints
+    T1:
+      num_arms: 2
+      checkpoint: ../checkpoints/model/pi05_task1_0902_8k
+      asset_id: pick_0102
+      language_prompt: Firstly, use the left hand to pick up the blue tube, and then use the right hand to pick up the green tube.
+    T2:
+      num_arms: 2
+      checkpoint: ../checkpoints/model/pi05_task2_0902_12k
+      asset_id: bread_01020304
+      language_prompt: Firstly, use the right hand to pick up the bread and put it on the table. Secondly, use the left hand to pick up the ketchup and squeeze it onto the bread.
+    T3:
+      num_arms: 1
+      checkpoint: ../checkpoints/model/pi05_task3_0830_1w
+      asset_id: insert_0102_train90
+      language_prompt: Firstly, use the hand to pick up the tube and then insert it back.
+      ablation_root: ../checkpoints/model/tr07_ablations/T3
+    T4:
+      num_arms: 1
+      checkpoint: ../checkpoints/model/pi05_task4_0830_6k
+      asset_id: press_0102
+      language_prompt: Use the hand to press the button of the bread machine.
   output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
-  checkpoint: ../checkpoints/model/pi05_task3_0830_1w
   seed: 0
   num_steps: 10
   task: 0
@@ -111,14 +133,9 @@ deploy:
     action_expert_variant: gemma_300m_lora
     empty_cameras: []
   norm_stats:
-    dir: ../checkpoints/model/pi05_task3_0830_1w/assets
-    asset_id: insert_0102_train90
     use_quantile_norm: true
   frs:
     enabled: true
-    # 固定部署快照。重新训练后可显式切到对应输出目录的 best 或 last。
-    # TR-07-residual 使用 ../checkpoints/model/pi05_frs_insert02_tr07_residual_epoch40。
-    checkpoint: ../checkpoints/model/pi05_frs_insert02_tr07_epoch40
     tactile_encoder_checkpoint: ../checkpoints/encoder/encoder_ckpt_0824
     tactile_window_divisor: 5
     history_stride: 3
@@ -135,6 +152,20 @@ deploy:
     max_normalized_delta_rms: 4.0
     hard_low_gate_bypass: false  # 仅单臂 TR-04 和使用触觉条件的单臂原版 TR-07 可开启
     max_normalized_residual_abs: 0.5
+  # 仅显式启用双臂纯视觉倾转时使用。独立测试沿用短动作块，无需加载 VLA。
+  manual_tilt:
+    test_control:
+      control_frequency: 30.0
+      steps_per_inference: 5
+    axis_in_tool: [0.0, 1.0, 0.0]  # 左末端执行器坐标系
+    translation_in_base_m: [0.0, -0.10, 0.0]
+    angle_deg: 60.0
+    duration_s: 5.0
+    hold_s: 2.0
+    max_position_error_m: 0.02
+    max_position_speed_m_s: 0.04
+    max_angular_speed_deg_s: 12.0
+    settle_timeout_s: 10.0
   connection:
     address: 127.0.0.1
     port: 26421
@@ -148,11 +179,9 @@ deploy:
     token_env: VB_ROBOT_TOKEN
     require_token: true
   observation:
-    data_type: vitac
-    language_prompt: Firstly, use the hand to pick up the tube and then insert it back.
     no_state_obs_mode: false
   control:
-    keep_gripper_open: true  # L 放行左爪，M 放行右臂移动，R 放行右爪。单右臂任务忽略 L。
+    keep_gripper_open: false  # L 放行左爪，M 放行右臂移动，R 放行右爪。单右臂任务忽略 L。
     control_frequency: 10.0
     action_horizon: 50
     steps_per_inference: 50  # 每块执行前 N 步后重新推理，取值 1～50。预测长度保持 50。

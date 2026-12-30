@@ -215,14 +215,14 @@ def run_rollout(
         commands=readiness_bridge,
     )
     if frs is None:
-        from deploy.pi05.pi05_client import run_legacy_loop
+        from deploy.pi05.pi05_client import run_vision_loop
 
         wrapped_policy = _ReadinessPolicy(policy, readiness_bridge.observe_vision)
-        run_legacy_loop(readiness_bridge, wrapped_policy, max_iterations=max_iterations, **common)
+        run_vision_loop(readiness_bridge, wrapped_policy, max_iterations=max_iterations, **common)
     else:
-        from deploy.pi05.remote_client import _run_frs
+        from deploy.pi05.remote_client import run_frs_loop
 
-        _run_frs(
+        run_frs_loop(
             readiness_bridge,
             frs,
             action_ack_timeout_s=action_ack_timeout_s,

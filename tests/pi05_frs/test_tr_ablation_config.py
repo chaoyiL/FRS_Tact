@@ -1,4 +1,4 @@
-"""TR-07 Residual 损失消融的训练配置和断点身份。"""
+"""TR-07 的消融训练、断点身份和部署配置。"""
 
 import copy
 import dataclasses
@@ -9,12 +9,103 @@ import unittest
 
 import yaml
 
+from deploy.pi05.deployment import make_server_config
+from deploy.pi05.run_task import DEFAULT_CONFIG, load_task_config
 from train.pi05_frs.tools.prepare_tr07_ablation import T3_FULL, prepare
-from train.pi05_frs.tools.train_frs import load_config, validate_config
+from train.pi05_frs.tools.train_frs import DEFAULT_CONFIG as TRAIN_CONFIG, load_config, validate_config
 from train.pi05_frs.training import _matches_checkpoint, _metadata
-from utils.reversal import REVERSE_STEPS
+from utils.reversal import REVERSE_STEPS, require_reverse_steps
 from utils.tacfrs import TRSpec, TR_VARIANTS
 from utils.tr_decoder import DecoderConfig
+
+
+class TaskDeploymentTest(unittest.TestCase):
+    def test_reversal_steps_are_shared_and_independent_of_horizon(self):
+        self.assertEqual(REVERSE_STEPS, 15)
+        raw = yaml.safe_load(TRAIN_CONFIG.read_bytes())
+        self.assertEqual(raw["train"]["action_cache"]["reverse_steps"], REVERSE_STEPS)
+        self.assertEqual(raw["deploy"]["frs"]["reverse_steps"], REVERSE_STEPS)
+        for policy in ("residual", "gate", "shared"):
+            config = load_task_config(DEFAULT_CONFIG, "T3", policy)
+            self.assertEqual(config["frs"]["reverse_steps"], REVERSE_STEPS)
+            self.assertEqual(config["model"]["action_horizon"], 50)
+        training = load_config(T3_FULL)
+        validate_config(training, check_paths=False)
+        for invalid in (REVERSE_STEPS + 1, 0, True, float(REVERSE_STEPS), str(REVERSE_STEPS)):
+            with self.subTest(invalid=invalid):
+                training["action_cache"]["reverse_steps"] = invalid
+                with self.assertRaisesRegex(ValueError, "reverse_steps"):
+                    validate_config(training, check_paths=False)
+                with self.assertRaisesRegex(ValueError, "reverse_steps"):
+                    require_reverse_steps(invalid)
+
+    def test_single_task_training_and_deployment_default_to_residual(self):
+        training = load_config(TRAIN_CONFIG)
+        validate_config(training, check_paths=False)
+        deployment = load_task_config(DEFAULT_CONFIG, "T3")
+        for config in (training, deployment):
+            self.assertEqual(TRSpec.from_config(config), TRSpec("TR-07-residual", 1, 9))
+        self.assertEqual(Path(training["frs_training"]["output"]).name, "tr07_residual")
+
+    def test_task_policy_defaults_to_residual(self):
+        for task in ("T1", "T2", "T3", "T4"):
+            with self.subTest(task=task):
+                default = load_task_config(DEFAULT_CONFIG, task)
+                self.assertEqual(default, load_task_config(DEFAULT_CONFIG, task, "residual"))
+                self.assertEqual(default["tr_version"], "TR-07-residual")
+                self.assertTrue(default["frs"]["checkpoint"].endswith(f"/{task}/residual/full/best"))
+
+    def test_reload_shared_controls_without_writing_task_files(self):
+        source = yaml.safe_load(DEFAULT_CONFIG.read_text())
+        deploy = source["deploy"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tacfrs.yaml"
+            for held, steps in ((True, 15), (False, 37)):
+                deploy["control"].update(keep_gripper_open=held, steps_per_inference=steps)
+                deploy["connection"]["port"] = 27123
+                deploy["runtime"]["max_iterations"] = 4
+                data = yaml.safe_dump(source)
+                path.write_text(data)
+                for task in ("T1", "T2", "T3", "T4"):
+                    for policy in ("pi05", "gate", "residual"):
+                        with self.subTest(task=task, policy=policy, held=held):
+                            cfg = load_task_config(path, task, policy)
+                            mode = "pi05" if policy == "pi05" else "frs"
+                            wire = make_server_config(cfg, mode=mode)
+                            self.assertEqual(cfg["control"], deploy["control"])
+                            self.assertEqual(cfg["connection"]["port"], 27123)
+                            self.assertEqual(cfg["runtime"]["max_iterations"], 4)
+                            self.assertEqual(wire["steps_per_inference"], steps)
+                            self.assertEqual(wire["robot_action_dim"], 20 if task in ("T1", "T2") else 10)
+                            self.assertEqual(wire["data_type"], "vision" if policy == "pi05" else "vitac")
+                            self.assertEqual(cfg["norm_stats"]["asset_id"], deploy["tasks"][task]["asset_id"])
+                            self.assertEqual(wire["language_prompt"], deploy["tasks"][task]["language_prompt"])
+                            if mode == "frs":
+                                self.assertEqual(cfg["tr_version"], "TR-07" if policy == "gate" else "TR-07-residual")
+                                self.assertTrue(cfg["frs"]["checkpoint"].endswith(f"/{task}/{policy}/full/best"))
+                            else:
+                                self.assertNotIn("tr_version", cfg)
+                ablation = load_task_config(path, "T3", "residual", "state_only")
+                self.assertEqual(ablation["control"], deploy["control"])
+                self.assertEqual(path.read_text(), data)
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_ablation_uses_its_own_weights_and_shared_controls(self):
+        base = load_task_config(DEFAULT_CONFIG, "T3", "residual")
+        for name in (*TR_VARIANTS, "full_frozen", "full_every_6"):
+            with self.subTest(name=name):
+                cfg = load_task_config(DEFAULT_CONFIG, "T3", "residual", name)
+                variant = name if name in TR_VARIANTS else "full"
+                self.assertEqual(cfg["control"], base["control"])
+                self.assertEqual(cfg["tr_version"], "TR-07-residual")
+                self.assertEqual(cfg["tr_variant"], variant)
+                self.assertNotEqual(cfg["frs"]["checkpoint"], base["frs"]["checkpoint"])
+                self.assertEqual(Path(cfg["frs"]["checkpoint"]).name, variant)
+                refresh = {"full_frozen": "frozen", "full_every_6": "every_6"}.get(name, "live")
+                self.assertEqual(cfg["frs"]["tactile_refresh"], refresh)
+        for task, policy in (("T1", "residual"), ("T3", "pi05"), ("T3", "gate")):
+            with self.assertRaises(ValueError):
+                load_task_config(DEFAULT_CONFIG, task, policy, "full")
 
 
 class AblationConfigTest(unittest.TestCase):

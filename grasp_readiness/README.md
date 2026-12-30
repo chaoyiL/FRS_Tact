@@ -19,7 +19,9 @@ bash grasp_readiness/deploy.sh --mode pi05 --replay grasp_readiness/outputs/pi05
 | `vision` | `bash grasp_readiness/deploy.sh --mode pi05` | 每个新 `obs_seq`。动作和分类共用一次 π0.5 前缀计算 |
 | `frs` | `bash grasp_readiness/deploy.sh --mode frs` | 块内首次有效的转向请求。用该请求的最新双腕图和状态重新提取特征 |
 
-预热、重复请求不计数。FRS 每个待判断的请求会增加一次前缀推理，客户端保存的块首观测无法完整还原块内判断。支持 `--threshold`、`--consecutive`、`--max-iterations`、`--classifier`。本入口只用于 T1 双臂 20 维状态，使用 [纯视觉配置](configs/t1_pi05.yaml) 或 [TacFRS 配置](configs/t1_residual.yaml)。更换骨干、相机方向、提示词或归一化统计量后需重新提取特征并验证。
+预热、重复请求不计数。FRS 每个待判断的请求会增加一次前缀推理，客户端保存的块首观测无法完整还原块内判断。分类器自动放行夹爪，不使用普通部署的 `keep_gripper_open` 开关及 L/M/R 按键。支持 `--threshold`、`--consecutive`、`--max-iterations`、`--classifier`。
+
+本入口只用于 T1 双臂 20 维状态，从[共享配置](../configs/tacfrs.yaml)读取 T1 资产、连接和控制参数：`pi05` 选择纯视觉，`frs` 选择 TR-07-residual。可用 `--config` 指定另一份同格式的共享配置，资产路径相对该配置文件解析。视觉模式固定每次执行一步，以便每次新观测判断；FRS 使用共享的每块步数和推理参数。观测分别写入 `grasp_readiness/outputs/pi05` 和 `grasp_readiness/outputs/frs`。更换骨干、相机方向、提示词或归一化统计量后需重新提取特征并验证。
 
 ## 标注
 
@@ -39,7 +41,7 @@ bash grasp_readiness/train.sh \
   --observation-root grasp_readiness/outputs/pi05
 ```
 
-只使用示教时仅需 `--data`。本地资产、真机日志与标注清单需自行提供。已有同一批观测和同一骨干的特征缓存时，可直接运行 `.venv/bin/python -m grasp_readiness.train --features grasp_readiness/outputs/features.npz`。
+只使用示教时仅需 `--data`。特征提取默认同样使用共享配置的 T1 纯视觉资产；单独运行 `python -m grasp_readiness.extract` 时可通过 `--config` 指定共享配置。本地资产、真机日志与标注清单需自行提供。已有同一批观测和同一骨干的特征缓存时，可直接运行 `.venv/bin/python -m grasp_readiness.train --features grasp_readiness/outputs/features.npz`。
 
 - 示教读取 `actions[9]` 和 `actions[19]` 的爪宽，单位为米。以最初 10 帧的中位数为基准，连续 3 帧收窄至少 4 mm 时取第一帧作为事件。事件前 6 帧为候选正例，提前至少 15 帧的区间随机取最多 12 个负例，均要求爪仍张开。
 - 真机清单的 `sessions` 每项含 `mode`、`split`、`observations`、`left` 和 `right`。标签格式如 `left: {negative: [[1, 32]], positive: [[48, 56]]}`，区间含两端。FRS 需另给 `trace` 指向 `chunk_trace.jsonl`。路径相对清单，可用 `client_observations` 明确指定对应客户端会话。只用 `train` 中有标注的开爪帧，跳过 FRS 块首和重试。

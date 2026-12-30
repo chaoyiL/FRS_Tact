@@ -336,10 +336,18 @@ class _OfflineBackend:
         return value
 
 
+def load_offline_config(payload: bytes) -> dict[str, Any]:
+    """离线计时与部署使用同一配置解析入口。"""
+    import yaml
+    from deploy.pi05.deployment import prepare_deployment_config
+
+    return prepare_deployment_config(yaml.safe_load(payload)["deploy"], "frs")
+
+
 def create_backend(config_path: Path | str, stage_callback: StageCallback | None = None,
                    *, require_gpu: bool = True) -> _OfflineBackend:
     """Load only local Pi0.5/TacFRS/encoder weights; never construct a client."""
-    from deploy.pi05.deployment import load_deployment_config_bytes, make_policy_config
+    from deploy.pi05.deployment import make_policy_config
     from deploy.pi05.frs_config import (
         parse_gripper_hysteresis_config,
         parse_task1_motion_gain_config,
@@ -348,7 +356,7 @@ def create_backend(config_path: Path | str, stage_callback: StageCallback | None
 
     path = Path(config_path).expanduser().resolve()
     payload = path.read_bytes()
-    config = load_deployment_config_bytes(payload, "frs")
+    config = load_offline_config(payload)
     checkpoint = _local_directory(config["checkpoint"], path, "Pi0.5 checkpoint")
     assets = _local_directory(config["norm_stats"]["dir"], path, "normalization assets")
     frs_checkpoint = _local_directory(config["frs"]["checkpoint"], path, "TacFRS checkpoint")

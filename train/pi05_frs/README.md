@@ -1,6 +1,10 @@
 # π0.5 单任务 TacFRS
 
-[统一配置](../../configs/tacfrs.yaml)的 `train` 和 `deploy` 独立读取，默认均为原版 TR-07、单右臂、每臂输出 9 维。默认训练输出到 `train/pi05_frs/outputs/insert02/tr07`。切换残差版时将 `train.tr_version` 设为 `TR-07-residual`，另用 `train/pi05_frs/outputs/insert02/tr07_residual` 作为输出目录。部署使用单独指定的推理快照，重新训练后须手动更新 `deploy.frs.checkpoint` 才会切换权重。
+[统一配置](../../configs/tacfrs.yaml)的 `train` 和 `deploy` 独立读取，均以 `TR-07-residual` 为主链路。默认训练单右臂、每臂输出 9 维，输出到 `train/pi05_frs/outputs/insert02/tr07_residual`。[四任务部署](../../deploy/pi05/README.md)默认使用发布的残差权重。部署新训练的模型时，用 `--frs-checkpoint` 指定对应的 `best` 或 `last`。
+
+原版 `TR-07` 已基本弃用，未来可能移除。复现原版时，训练须显式设置 `train.tr_version: TR-07` 并使用独立输出目录，部署须显式选择 `gate` 和对应的原版权重。
+
+反演步数只在 [configs/tacfrs.yaml](../../configs/tacfrs.yaml) 的 `train.action_cache.reverse_steps` 定义，严格固定为 15 步，不得随意修改。训练、缓存和部署均通过 [utils/reversal.py](../../utils/reversal.py) 读取，命令行不能覆盖。使用旧缓存前需确认其反演步数一致。
 
 ## 版本和动作通道
 
@@ -8,10 +12,10 @@
 | --- | --- | --- |
 | TR-04 | `composite_nearest` | 逐腕 Gate 混合示范和冻结 VLA 目标，拟合一个整块速度场。低 Gate 的安全项取到两个端点的较小误差，高 Gate 用 rank 和 repair 约束。 |
 | TR-06 | `learned_residual` | 从冻结 VLA 动作、触觉、首帧基线及状态预测有界残差和一个块级 Gate。部署跳过反演。 |
-| TR-07 | `aligned_composite` | 原版。逐腕三段 Gate 混合示范和 VLA 监督，直接解码完整动作。 |
-| TR-07-residual | `aligned_residual_flow` | 从反演结果出发，默认只监督实时观测对应的随机执行行，预测归一化动作残差。无 Gate，解码后加回冻结的 VLA 动作。 |
+| TR-07-residual | `aligned_residual_flow` | 主链路。从反演结果出发，默认只监督实时观测对应的随机执行行，预测归一化动作残差。无 Gate，解码后加回冻结的 VLA 动作。 |
+| TR-07 | `aligned_composite` | 基本弃用的原版。逐腕三段 Gate 混合示范和 VLA 监督，直接解码完整动作。 |
 
-两段分别配置 `num_arms` 和 `output_dim_per_arm`。版本、臂数、动作通道顺序和解码器结构写入 checkpoint。训练和部署共用[规格](../../utils/tacfrs.py)与[解码器](../../utils/tr_decoder.py)。没有对应元数据的历史权重无法直接加载。
+训练使用 `train.num_arms`，部署臂数由任务决定。两段分别配置 `output_dim_per_arm`。版本、臂数、动作通道顺序和解码器结构写入 checkpoint。训练和部署共用[规格](../../utils/tacfrs.py)与[解码器](../../utils/tr_decoder.py)。没有对应元数据的历史权重无法直接加载。
 
 | 臂数 | 状态 / 触觉 | 每臂 9 维 | 每臂 10 维 |
 | --- | --- | --- | --- |
@@ -35,19 +39,19 @@
 
 ## TR-07 消融
 
-两版 TR-07 共用四个模型变体和一项触觉刷新消融。残差版另有[两项损失消融](#残差版损失消融)，均使用普通训练入口，无需 `--ablation`。
+主链路 `TR-07-residual` 支持四个模型变体、一项触觉刷新消融和[两项损失消融](#残差版损失消融)，均使用普通训练入口，无需 `--ablation`。原版 `TR-07` 仍支持前五项，可显式选择以复现历史实验。
 
 ### 模型变体与触觉刷新
 
-在 [同一份配置](../../configs/tacfrs.yaml) 的 `train` 和 `deploy` 段分别选择 `tr_version` 和 `tr_variant`。两版均支持下表所有设置，使用普通训练入口。部署时选择与权重相符的版本、变体、臂数和维度，并修改 `deploy.frs.checkpoint`。
+在[统一配置](../../configs/tacfrs.yaml)中设置 `train.tr_version` 和 `train.tr_variant`，两版均使用普通训练入口。T3 残差消融部署用 `start_task.sh T3 residual --ablation <实验名>`，选择与权重相符的变体、臂数和维度。
 
-| `tr_variant` | 初态和网络条件 | 原版 `TR-07` | 残差版 `TR-07-residual` |
+| `tr_variant` | 初态和网络条件 | 主链路 `TR-07-residual` | 原版 `TR-07` |
 | --- | --- | --- | --- |
-| `full` 对照 | 反演 Z，触觉和状态 | 积分到动作 | 积分到残差 |
-| `action_init` | 用 A 替换 Z，触觉和状态 | 积分到动作 | 积分到残差 |
-| `direct_residual` | A、触觉和状态，跳过流积分 | 单次回归动作 | 单次回归残差 |
-| `state_only` | 反演 Z，网络只接收状态条件 | 保留训练标签的 Gate | 无 Gate |
-| `random_action_cond` | 独立高斯初态，触觉、状态和 A | 积分到动作 | 积分到残差 |
+| `full` 对照 | 反演 Z，触觉和状态 | 积分到残差 | 积分到动作 |
+| `action_init` | 用 A 替换 Z，触觉和状态 | 积分到残差 | 积分到动作 |
+| `direct_residual` | A、触觉和状态，跳过流积分 | 单次回归残差 | 单次回归动作 |
+| `state_only` | 反演 Z，网络只接收状态条件 | 无 Gate | 保留训练标签的 Gate |
+| `random_action_cond` | 独立高斯初态，触觉、状态和 A | 积分到残差 | 积分到动作 |
 | `full` 触觉刷新消融 | 复用对应版本的 Full 权重，状态始终实时更新 | 只改变可见触觉 | 只改变可见触觉 |
 
 `direct_residual` 也遵循上述实时行权重，不使用 FM 或 `aux_decode_weight`。残差版默认只记录抽样行残差 MSE（`row_residual`），开启整块监督时增加 `residual`。原版记录 Gate 加权的动作端点 MSE（`action`、`row_action`）。对应的 `loss_mode` 分别为 `aligned_direct_residual` 和 `aligned_direct_composite`。

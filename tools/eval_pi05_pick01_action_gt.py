@@ -23,10 +23,11 @@ from scipy.spatial.transform import Rotation
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG = ROOT / "deploy/pi05" / "configs" / "deploy_pi05.yaml"
+DEFAULT_CONFIG = ROOT / "configs" / "tacfrs.yaml"
 DEFAULT_OUTPUT_DIR = ROOT / "outputs" / "pi05_pick01_action_eval_20260902_145255"
 DEFAULT_REAL_OBS_DIR = Path("/home/typhon/vb3_robot_server/eval_obs_data/eval_obs_20260902_145255_364433")
-DEFAULT_NORM_STATS = ROOT / "checkpoints" / "model" / "pi05_task1_0902_6k" / "assets" / "pick_0102" / "norm_stats.json"
+DEFAULT_PICK_CHECKPOINT = ROOT / "checkpoints" / "model" / "pi05_task1_0902_6k"
+DEFAULT_NORM_STATS = DEFAULT_PICK_CHECKPOINT / "assets" / "pick_0102" / "norm_stats.json"
 ACTION_DIM = 20
 HORIZON = 50
 WINDOWS = (1, 10, 20, 50)
@@ -455,10 +456,12 @@ def infer(inputs_path: Path | str, output_dir: Path | str, *, config_path: Path 
     for import_root in (ROOT, ROOT / "deploy/pi05" / "src"):
         if str(import_root) not in sys.path: sys.path.insert(0, str(import_root))
     jax, backend, devices = _jax_backend(require_cuda)
-    from deploy.pi05.deployment import load_deployment_config, make_policy_config, section
+    from deploy.pi05.deployment import make_policy_config, section
     from deploy.pi05.policy import Pi05RemotePolicy
-    config_file = Path(config_path).resolve(); config = load_deployment_config(config_file, "pi05")
-    policy_config = make_policy_config(config, config_file)
+    from deploy.pi05.run_task import load_task_config
+    config_file = Path(config_path).expanduser().resolve()
+    config = load_task_config(config_file, "T1", "pi05", source_checkpoint=DEFAULT_PICK_CHECKPOINT)
+    policy_config = make_policy_config(config, config_file, relative_to_config=True)
     if policy_config.state_dim != 20 or policy_config.robot_action_dim != 20 or policy_config.action_horizon != HORIZON: raise ValueError("offline evaluator requires deployed dual-arm 20D/H=50 contract")
     policy = Pi05RemotePolicy(policy_config); prompt = str(section(config, "observation")["language_prompt"]); seed = int(config.get("seed", 0)); num_steps = int(config.get("num_steps", 10))
     warmup_runs = int(section(config, "runtime").get("warmup_runs", 1))
@@ -539,8 +542,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser=argparse.ArgumentParser(description=__doc__); commands=parser.add_subparsers(dest="command", required=True)
     for name in ("prepare", "run"):
         sub=commands.add_parser(name); sub.add_argument("--dataset-root", type=Path, required=True); sub.add_argument("--real-obs-dir", type=Path, default=DEFAULT_REAL_OBS_DIR); sub.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR); sub.add_argument("--episodes", default="0-9"); sub.add_argument("--norm-stats", type=Path, default=DEFAULT_NORM_STATS)
-        if name == "run": sub.add_argument("--require-cuda", action=argparse.BooleanOptionalAction, default=True)
-    infer_parser=commands.add_parser("infer"); infer_parser.add_argument("--inputs", type=Path, default=DEFAULT_OUTPUT_DIR/"inputs.npz"); infer_parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR); infer_parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG); infer_parser.add_argument("--require-cuda", action=argparse.BooleanOptionalAction, default=True)
+        if name == "run":
+            sub.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="shared tacfrs.yaml")
+            sub.add_argument("--require-cuda", action=argparse.BooleanOptionalAction, default=True)
+    infer_parser=commands.add_parser("infer"); infer_parser.add_argument("--inputs", type=Path, default=DEFAULT_OUTPUT_DIR/"inputs.npz"); infer_parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR); infer_parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="shared tacfrs.yaml"); infer_parser.add_argument("--require-cuda", action=argparse.BooleanOptionalAction, default=True)
     report=commands.add_parser("report"); report.add_argument("--inputs", type=Path, default=DEFAULT_OUTPUT_DIR/"inputs.npz"); report.add_argument("--predictions", type=Path, default=DEFAULT_OUTPUT_DIR/"predictions.npz"); report.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     return parser
 

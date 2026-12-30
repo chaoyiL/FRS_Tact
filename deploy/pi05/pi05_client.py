@@ -1,9 +1,7 @@
-"""Deploy a plain JAX pi0.5 policy through legacy VB robot action chunks."""
+"""Deploy a plain JAX pi0.5 policy through VB robot action chunks."""
 
 from __future__ import annotations
 
-import argparse
-import hashlib
 import logging
 import time
 from collections.abc import Mapping, Sequence
@@ -17,8 +15,6 @@ from .deployment import (
     SINGLE_RIGHT_ARM_PROFILE,
     ObservationSaver,
     cleanup_deployment_resources,
-    configure_deployment_logging,
-    load_deployment_config_bytes,
     make_policy_config,
     make_server_config,
     optional_bool,
@@ -33,7 +29,6 @@ from .deployment import (
 from .operator_commands import OperatorCommands
 from .right_arm_adapter import project_right_observation
 
-DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "deploy_pi05.yaml"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -89,7 +84,7 @@ def _prepare_policy_observation(
     )
 
 
-def run_legacy_loop(
+def run_vision_loop(
     bridge: RobotBridgeClient,
     policy: Any,
     *,
@@ -104,7 +99,7 @@ def run_legacy_loop(
     manual_tilt: Any = None,
     manual_tilt_only: bool = False,
 ) -> bool:
-    """Process legacy chunks serially: receive observation, then send its full action."""
+    """Process vision chunks serially: receive observation, then send its full action."""
     completed = 0
     pending_tilt = False
     reported_done = False
@@ -120,7 +115,7 @@ def run_legacy_loop(
         # M 在推理中到达时，不放行已用旧观测规划的右腕动作。
         hold_right_arm = commands.hold_right_arm
         if manual_tilt is not None and pending_tilt and not manual_tilt.active:
-            # The preceding legacy chunk has completed at this observation.
+            # The preceding action chunk has completed at this observation.
             manual_tilt.start(raw_observation)
             print(f"[manual-tilt] Taking over at obs_seq={obs_seq}; model inference disabled")
         if manual_tilt is not None and manual_tilt.active:
@@ -149,16 +144,14 @@ def run_legacy_loop(
     return False
 
 
-def run(
-    config_path: Path, max_iterations_override: int | None = None, *, manual_tilt_only: bool = False
+def run_config(
+    config: Mapping[str, Any],
+    config_path: Path,
+    max_iterations_override: int | None = None,
+    *,
+    manual_tilt_only: bool = False,
 ) -> None:
-    """Run the plain pi0.5 legacy-chunk client."""
-    config_path = config_path.expanduser().resolve()
-    config_bytes = config_path.read_bytes()
-    config_sha256 = hashlib.sha256(config_bytes).hexdigest()
-    print(f"[startup] deploy config path: {config_path}")
-    print(f"[startup] deploy config sha256: {config_sha256}")
-    config = load_deployment_config_bytes(config_bytes, mode="pi05")
+    """使用已校验的纯视觉配置运行，资产路径相对于原始配置文件。"""
     from .manual_tilt import ManualTilt, parse_manual_tilt_config
 
     if manual_tilt_only and not config.get("manual_tilt", {}).get("enabled", False):
@@ -243,7 +236,7 @@ def run(
             manual_tilt=tilt is not None,
         )
         with commands.listen():
-            stopped = run_legacy_loop(
+            stopped = run_vision_loop(
                 bridge,
                 policy,
                 task=task,
@@ -266,22 +259,3 @@ def run(
     finally:
         cleanup_deployment_resources(bridge, saver, logger=LOGGER)
         print("[client] Stopped")
-
-
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--max-iterations", type=int)
-    parser.add_argument("--manual-tilt-only", action="store_true", help="Hold and test manual tilt without loading pi0.5")
-    return parser.parse_args(argv)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
-    configure_deployment_logging()
-    run(args.config, args.max_iterations, manual_tilt_only=args.manual_tilt_only)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

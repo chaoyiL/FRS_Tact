@@ -336,14 +336,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--allow-cpu", action="store_true", help="permit explicitly labeled CPU measurements")
     parser.add_argument("--inspect", action="store_true", help="read local config/snapshots only; do not initialize JAX or load models")
     args = parser.parse_args(argv)
-    from tools.pi05_tacfrs_latency_backend import create_backend, load_observations
+    from tools.pi05_tacfrs_latency_backend import create_backend, load_observations, load_offline_config
 
     try:
-        from deploy.pi05.deployment import load_deployment_config_bytes
-
         config_path = args.config.expanduser().resolve()
         config_bytes = config_path.read_bytes()
-        config = load_deployment_config_bytes(config_bytes, mode="frs")
+        config = load_offline_config(config_bytes)
         observations_path = args.observations.expanduser().resolve()
         print(f"[offline] Reading saved Pi0.5 + TacFRS observations: {observations_path}", flush=True)
         observations = load_observations(observations_path)

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import hashlib
 import logging
 import time
 from collections.abc import Mapping, Sequence
@@ -18,8 +16,6 @@ from .deployment import (
     SINGLE_RIGHT_ARM_PROFILE,
     ObservationSaver,
     cleanup_deployment_resources,
-    configure_deployment_logging,
-    load_deployment_config_bytes,
     make_policy_config,
     make_server_config,
     optional_bool,
@@ -42,17 +38,11 @@ from .frs_spec import deployment_spec
 from .operator_commands import OperatorCommands
 from .right_arm_adapter import project_right_observation
 
-DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "tacfrs.yaml"
 LOGGER = logging.getLogger(__name__)
 
 
 def _jax_runtime() -> tuple[str, tuple[Any, ...]]:
     return jax.default_backend(), tuple(jax.devices())
-
-
-def load_config(path: Path) -> dict[str, Any]:
-    """Load the FRS profile from the client deployment configuration."""
-    return load_deployment_config_bytes(path.read_bytes(), "frs")
 
 
 def _immutable(value: Any) -> np.ndarray:
@@ -135,7 +125,7 @@ def _prepare_frs_observation(
     )
 
 
-def _run_frs(
+def run_frs_loop(
     bridge: RobotBridgeClient,
     frs: FRSRuntime,
     *,
@@ -237,15 +227,10 @@ def _run_frs(
                 LOGGER.warning("Skipping robot-rejected FRS action %s", request_ids)
 
 
-def run(config_path: Path, max_iterations_override: int | None = None) -> None:
+def run_config(config: Mapping[str, Any], config_path: Path, max_iterations_override: int | None = None) -> None:
+    """使用已校验的配置运行 FRS，资产路径相对于原始配置文件。"""
     from .policy import Pi05RemotePolicy
 
-    config_path = config_path.expanduser().resolve()
-    config_bytes = config_path.read_bytes()
-    config_sha256 = hashlib.sha256(config_bytes).hexdigest()
-    print(f"[startup] deploy config path: {config_path}")
-    print(f"[startup] deploy config sha256: {config_sha256}")
-    config = load_deployment_config_bytes(config_bytes, "frs")
     connection = section(config, "connection")
     observation_config = section(config, "observation")
     runtime = section(config, "runtime")
@@ -333,7 +318,7 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
             single_right_arm=frs.spec.num_arms == 1,
         )
         with commands.listen():
-            _run_frs(
+            run_frs_loop(
                 bridge,
                 frs,
                 task=task,
@@ -351,21 +336,3 @@ def run(config_path: Path, max_iterations_override: int | None = None) -> None:
     finally:
         cleanup_deployment_resources(bridge, saver, logger=LOGGER)
         print("[client] Stopped")
-
-
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--max-iterations", type=int)
-    return parser.parse_args(argv)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
-    configure_deployment_logging()
-    run(args.config, args.max_iterations)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

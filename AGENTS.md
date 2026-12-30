@@ -2,6 +2,14 @@
 
 随手整理当前任务涉及的代码、测试和文档，不扩展为全仓重构。
 
+## π0.5 TacFRS 主链路
+
+**单任务 TacFRS 的主链路是 `TR-07-residual`。** 新功能、训练、评估、消融和部署默认使用残差版。四任务启动器的 `residual` 对应此版本。原版 `TR-07`（`gate`）已基本弃用，后续可能移除，仅在明确要求复现旧实验或做对照时选用。
+
+训练版本看[统一配置](configs/tacfrs.yaml)的 `train.tr_version`，部署版本看[四任务启动器](deploy/pi05/run_task.py)选择的策略。服务端 `--mode frs` 只指定通信模式。切换版本时分开训练输出目录，并核对权重的 `tr_version`、`tr_variant` 和 `loss_mode`。历史残差权重的识别见[训练说明](train/pi05_frs/README.md#两版-tr-07-的目标和时间对齐)。
+
+**所有动作反演严格执行 15 步。** 唯一配置是 [configs/tacfrs.yaml](configs/tacfrs.yaml) 的 `train.action_cache.reverse_steps`，部署通过 YAML 锚点共用，禁止随意修改。训练、缓存、评估、消融、部署和临时脚本只从 [utils/reversal.py](utils/reversal.py) 读取 `REVERSE_STEPS`。禁止在各自的 YAML、命令行、默认参数或脚本中另设反演步数。动作长度、正向采样和解码步数独立设置。
+
 ## 开始任务
 
 **禁止切换 Git 分支。** 主代理和子代理都必须在当前分支上工作。不得使用 `git switch`、`git checkout <分支>`、`git checkout -b` 等命令切换分支，发现分支发生变化也不得自行切回。

@@ -2,6 +2,8 @@
 
 训练代码集中在 `train/`，部署客户端集中在 `deploy/`。各项目的环境、配置和启动命令见下表。Pi0.5 和 SmolVLA 各自的纯视觉与 FRS 客户端共用一个部署目录。
 
+**π0.5 单任务 TacFRS 的主链路是 `TR-07-residual`。** [统一配置](configs/tacfrs.yaml)和[四任务部署](TASK_RUN_COMMANDS.md)均默认使用残差版。原版 `TR-07`（`gate`）已基本弃用，仅保留用于历史复现和对照，后续可能移除。
+
 | 功能 | 训练 | 部署 |
 | --- | --- | --- |
 | Pi0.5 | [pi05](train/pi05/README.md) · [pi05_frs](train/pi05_frs/README.md) | [pi05](deploy/pi05/README.md) |
@@ -18,7 +20,7 @@
 
 [右臂 Insert 运行说明](deploy/pi05/README.md#右臂-insert)包含独立入口。原 `start_pi05_right.sh` 运行 Press。
 
-π0.5 单任务 TacFRS 的[统一配置](configs/tacfrs.yaml)默认使用原版 TR-07，单右臂输出 9 维，夹爪沿用 VLA。`train` 和 `deploy` 可分别选择 TR-04、TR-06、原版 `TR-07` 或残差版 `TR-07-residual`。详见[版本和动作通道](train/pi05_frs/README.md#版本和动作通道)。
+π0.5 单任务 TacFRS 的 `train` 和 `deploy` 独立配置。默认训练单右臂，部署臂数由任务决定。默认每臂输出 9 维，夹爪沿用 VLA。详见[版本和动作通道](train/pi05_frs/README.md#版本和动作通道)。
 
 四任务共享 FRS 使用[独立的训练入口](train/pi05_frs/SHARED_FOUR_TASKS.md)和[共享部署配置](configs/tacfrs_shared.yaml)。
 

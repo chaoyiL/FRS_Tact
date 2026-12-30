@@ -34,7 +34,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 for _import_root in (_PROJECT_ROOT, _PROJECT_ROOT / "deploy/pi05" / "src"):
     if str(_import_root) not in sys.path:
         sys.path.insert(0, str(_import_root))
-DEFAULT_CONFIG = _PROJECT_ROOT / "deploy/pi05" / "configs" / "deploy_pi05_right.yaml"
+DEFAULT_CONFIG = _PROJECT_ROOT / "configs" / "tacfrs.yaml"
 DEFAULT_OBS_DIR = Path("/home/typhon/vb3_robot_server/eval_obs_data/eval_obs_20260901_143909")
 DEFAULT_OUTPUT_DIR = _PROJECT_ROOT / "outputs" / "pi05_right_offline" / "eval_obs_20260901_143909"
 _ARCHIVE_ARRAY_NAMES = (
@@ -643,10 +643,11 @@ def infer_deco_observations(
 ) -> Path:
     """Run sequential right-hand Pi0.5 inference and checkpoint its archive per snapshot."""
 
-    from deploy.pi05.deployment import load_deployment_config, make_policy_config, section
+    from deploy.pi05.deployment import make_policy_config, section
+    from deploy.pi05.run_task import load_task_config
 
     config_file = Path(config_path).expanduser().resolve()
-    config = load_deployment_config(config_file, "pi05")
+    config = load_task_config(config_file, "T4", "pi05")
     if require_cuda:
         _, backend, devices = _require_cuda()
     else:
@@ -656,7 +657,7 @@ def infer_deco_observations(
     model = section(config, "model")
     if str(model.get("state_action_profile")) != "single-right-arm-7x10":
         raise ValueError("offline DECO evaluator requires the single-right-arm-7x10 profile")
-    policy_config = make_policy_config(config, config_file)
+    policy_config = make_policy_config(config, config_file, relative_to_config=True)
     from deploy.pi05.policy import Pi05RemotePolicy
     from deploy.pi05.right_arm_adapter import expand_right_action, project_right_observation
 
@@ -730,7 +731,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     infer = commands.add_parser("infer", help="run offline Pi0.5 inference without a robot connection")
-    infer.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    infer.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="shared tacfrs.yaml")
     infer.add_argument("--obs-dir", type=Path, default=DEFAULT_OBS_DIR)
     infer.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     infer.add_argument("--require-cuda", action=argparse.BooleanOptionalAction, default=True)

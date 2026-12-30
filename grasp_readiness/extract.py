@@ -26,17 +26,18 @@ def extract(policy, task, images, states, batch_size):
 
 
 def main():
-    from deploy.pi05.deployment import load_deployment_config, make_policy_config
+    from deploy.pi05.deployment import make_policy_config
     from deploy.pi05.policy import Pi05RemotePolicy
+    from .deploy import DEFAULT_CONFIG, load_readiness_config
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observations", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--config", type=Path, default=Path(__file__).parent / "configs/t1_pi05.yaml")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="共享 tacfrs.yaml")
     parser.add_argument("--batch-size", type=int, default=4)
     args = parser.parse_args()
     path = args.config.expanduser().resolve()
-    config = load_deployment_config(path, mode="pi05")
+    config = load_readiness_config(path, mode="pi05")
     policy = Pi05RemotePolicy(make_policy_config(config, path, relative_to_config=True))
     task = config["observation"]["language_prompt"]
     with np.load(args.observations) as data:

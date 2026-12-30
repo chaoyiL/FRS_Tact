@@ -13,7 +13,6 @@ from deploy.pi05.deployment import (
     DUAL_ARM_PROFILE,
     cleanup_deployment_resources,
     configure_deployment_logging,
-    load_deployment_config,
     make_policy_config,
     make_server_config,
     optional_bool,
@@ -23,14 +22,13 @@ from deploy.pi05.deployment import (
     start_observation_saver,
 )
 from deploy.pi05.pi05_client import predict_robot_action_chunk
+from deploy.pi05.run_task import DEFAULT_CONFIG, load_task_config
 
 from . import CAMERA_KEYS
 from .capture import LeftCapture
 from .model import FEATURE_DIM, Classifier
 from .rollout import ReadinessGate, _ReadinessPolicy, run_rollout
 
-CONFIGS = Path(__file__).resolve().parent / "configs"
-DEFAULT_CONFIGS = {"pi05": CONFIGS / "t1_pi05.yaml", "frs": CONFIGS / "t1_residual.yaml"}
 DEFAULT_CLASSIFIER = Path(__file__).resolve().parent / "outputs" / "best.pt"
 DEFAULT_CAPTURE_DIR = Path("grasp_readiness/outputs/captures")
 
@@ -40,6 +38,20 @@ def _validate_t1(config):
     if (config.get("task", 0) != 0 or config["observation"]["single_arm_mode"]
             or model["state_action_profile"] != DUAL_ARM_PROFILE or model["state_dim"] != 20):
         raise ValueError("grasp readiness 只支持 T1 双臂 20D 状态配置")
+
+
+def load_readiness_config(path: Path, mode: str):
+    """读取共享 T1 配置并应用分类器入口的控制要求。"""
+    if mode not in ("pi05", "frs"):
+        raise ValueError(f"unsupported readiness mode: {mode!r}")
+    config = load_task_config(path, "T1", "pi05" if mode == "pi05" else "residual")
+    _validate_t1(config)
+    # 分类器独立接管夹爪，不能启用普通的手动放行开关。
+    config["control"].pop("keep_gripper_open", None)
+    if mode == "pi05":
+        config["control"]["steps_per_inference"] = 1
+    config["logging"]["output_dir"] = str(Path("grasp_readiness/outputs") / mode)
+    return config
 
 
 def replay(folder: Path, gate: ReadinessGate, policy, task: str) -> None:
@@ -155,8 +167,8 @@ def _load_policies(config, path, mode):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=DEFAULT_CONFIGS, required=True)
-    parser.add_argument("--config", type=Path, help="原格式的 π0.5 或 TacFRS 部署 YAML")
+    parser.add_argument("--mode", choices=("pi05", "frs"), required=True)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="共享 tacfrs.yaml")
     parser.add_argument("--classifier", type=Path, default=DEFAULT_CLASSIFIER,
                         help="训练输出的 best.pt，默认 %(default)s")
     parser.add_argument("--capture-dir", type=Path, default=DEFAULT_CAPTURE_DIR,
@@ -168,9 +180,8 @@ def main(argv=None):
     offline.add_argument("--check", action="store_true", help="离线检查配置、模型资产路径和分类器")
     offline.add_argument("--replay", type=Path, help="对已保存的双腕图像和状态回放就绪判定")
     args = parser.parse_args(argv)
-    path = (args.config or DEFAULT_CONFIGS[args.mode]).expanduser().resolve()
-    config = load_deployment_config(path, args.mode)
-    _validate_t1(config)
+    path = args.config.expanduser().resolve()
+    config = load_readiness_config(path, args.mode)
     if config.get("manual_tilt", {}).get("enabled"):
         parser.error("分类器入口不支持 manual_tilt")
     max_iterations = args.max_iterations

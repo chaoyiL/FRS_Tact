@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-import yaml
+
+from utils.reversal import REVERSE_STEPS
 
 from .frs_config import validate_frs_config_section
 from .right_arm_adapter import expand_right_action
@@ -77,6 +78,16 @@ def _device_label(device: Any) -> str:
     return f"{platform}:{device_id}{f' {kind}' if kind else ''}"
 
 
+def _print_tacfrs_spec(config: Mapping[str, Any]) -> None:
+    from .frs_spec import deployment_spec
+
+    spec = deployment_spec(config)
+    print(
+        f"[startup] tacfrs={spec.tr_version} variant={spec.tr_variant} arms={spec.num_arms} "
+        f"output_per_arm={spec.output_dim_per_arm}"
+    )
+
+
 def print_startup_summary(
     config: Mapping[str, Any],
     policy_config: Pi05DeploymentConfig,
@@ -109,20 +120,14 @@ def print_startup_summary(
         "[startup] inference "
         f"seed={int(config.get('seed', 0))} sample_steps={int(config.get('num_steps', 10))} "
         f"control_hz={float(control['control_frequency']):g} "
-        f"steps_per_inference={int(control['steps_per_inference'])}"
-        + (" keep_gripper_open=True" if control.get("keep_gripper_open", False) else "")
+        f"steps_per_inference={int(control['steps_per_inference'])} "
+        f"keep_gripper_open={control.get('keep_gripper_open', False)}"
     )
     print(f"[startup] cameras={cameras}")
     print(f"[startup] jax_backend={backend} devices=[{device_text}]")
     if mode == "frs":
-        from .frs_spec import deployment_spec
-
-        spec = deployment_spec(config)
+        _print_tacfrs_spec(config)
         frs = section(config, "frs")
-        print(
-            f"[startup] tacfrs={spec.tr_version} variant={spec.tr_variant} arms={spec.num_arms} "
-            f"output_per_arm={spec.output_dim_per_arm}"
-        )
         if config.get("task", 0) == 1:
             task1 = section(config, "task1")
             print(
@@ -330,27 +335,9 @@ def validate_common_config(config: Mapping[str, Any]) -> None:
         raise ValueError("logging.queue_size must be positive")
 
 
-def load_deployment_config(path: Path, mode: DeploymentMode) -> dict[str, Any]:
-    """Load a standalone pi0.5 deployment YAML for the requested mode."""
-    if not path.is_file():
-        raise FileNotFoundError(f"config not found: {path}")
-    return load_deployment_config_bytes(path.read_bytes(), mode)
-
-
-def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[str, Any]:
-    """Load the TacFRS deploy section, or the standalone plain Pi0.5 YAML."""
+def prepare_deployment_config(config: dict[str, Any], mode: DeploymentMode) -> dict[str, Any]:
+    """校验已选任务，并从臂数和策略补齐模型、观测及握手规格。"""
     expected_data_type = _mode_data_type(mode)
-    payload = yaml.safe_load(payload) or {}
-    if not isinstance(payload, dict):
-        raise ValueError("config root must be a mapping")
-    if mode == "pi05" and "model" not in payload and "deploy" in payload:
-        raise ValueError(
-            "纯视觉 π0.5 要求 YAML 顶层包含 model，当前配置使用了 deploy 分段。"
-            "请检查 --config 和 PI05_DEPLOY_CONFIG。纯视觉 Insert 请指定 "
-            "--config deploy/pi05/configs/deploy_pi05_insert.yaml，"
-            "TacFRS 请用 deploy/pi05/scripts/start_pi05_frs.sh。"
-        )
-    config = dict(section(payload, "deploy")) if mode == "frs" else payload
     model = dict(section(config, "model"))
     server_fields = (
         {"camera", "camera_map", "cam_path", "gripper", "task2", "server", "controller_frequency"} & config.keys()
@@ -371,20 +358,33 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
 
         spec = deployment_spec(config)
         config["model"] = spec.model_config(section(config, "model"))
-        config["observation"] = {
-            "single_arm_mode": spec.num_arms == 1,
-            "controlled_arm": "right" if spec.num_arms == 1 else None,
-            **section(config, "observation"),
-        }
         frs = dict(section(config, "frs"))
+        frs.setdefault("reverse_steps", REVERSE_STEPS)
         frs.setdefault("tactile_keys", list(spec.tactile_keys))
         if spec.aligned:
             frs.pop("temporal_ensemble_coeff", None)
         config["frs"] = frs
     else:
-        profile = model.get("state_action_profile", DUAL_ARM_PROFILE)
-        model["camera_map"] = dict(_CAMERA_MAP_CONTRACTS.get(profile, {}))
-        config["model"] = model
+        arms = _as_int(config["num_arms"], "num_arms")
+        if arms not in (1, 2):
+            raise ValueError("num_arms must be 1 or 2")
+        profile = SINGLE_RIGHT_ARM_PROFILE if arms == 1 else DUAL_ARM_PROFILE
+        dims = _STATE_ACTION_PROFILES[profile]
+        config["model"] = {
+            "state_action_profile": profile,
+            "state_dim": dims["state_dim"],
+            "robot_action_dim": dims["robot_action_dim"],
+            "action_dim": dims["robot_action_dim"],
+            "camera_map": dict(_CAMERA_MAP_CONTRACTS[profile]),
+            **model,
+        }
+    single = config["num_arms"] == 1
+    config["observation"] = {
+        "data_type": expected_data_type,
+        "single_arm_mode": single,
+        "controlled_arm": "right" if single else None,
+        **section(config, "observation"),
+    }
     observation = section(config, "observation")
     if observation.get("data_type") != expected_data_type:
         raise ValueError(
@@ -392,15 +392,30 @@ def load_deployment_config_bytes(payload: bytes, mode: DeploymentMode) -> dict[s
         )
 
     validate_common_config(config)
+    if section(config, "runtime").get("auto_start", False):
+        raise ValueError("runtime.auto_start must be false so the operator can verify the policy before START")
     if mode == "frs":
-        if section(config, "runtime").get("auto_start", False):
-            raise ValueError(
-                "FRS runtime.auto_start must be false so the operator can verify "
-                "the selected policy before START"
-            )
-        section(config, "frs")
         _validate_frs_config_section(config)
     return config
+
+
+def check_deployment_config(
+    config: Mapping[str, Any], path: Path, mode: DeploymentMode, *, manual_tilt_only: bool = False
+) -> None:
+    """离线显示策略版本、控制开关和握手参数，检查部署资产，不加载模型或连接设备。"""
+    if mode == "frs":
+        _print_tacfrs_spec(config)
+    print(f"keep_gripper_open={config['control'].get('keep_gripper_open', False)}")
+    print(make_server_config(config, mode=mode))
+    if manual_tilt_only:
+        return
+    stats = config["norm_stats"]
+    assets = [Path(config["checkpoint"]) / "params", Path(stats["dir"]) / stats["asset_id"] / "norm_stats.json"]
+    if mode == "frs":
+        assets.extend(Path(config["frs"][key]) for key in ("checkpoint", "tactile_encoder_checkpoint"))
+    for asset in assets:
+        if not (path.parent / asset).exists():
+            raise FileNotFoundError(f"Missing deployment asset: {path.parent / asset}")
 
 
 def _resolve_local(value: str, config_path: Path, *, relative_to_config: bool = False) -> str:
@@ -453,8 +468,13 @@ def resolve_token(connection: Mapping[str, Any]) -> str | None:
     env_token = os.environ.get(env_name) if env_name else None
     config_token = str(connection.get("token") or "").strip() or None
     token = env_token or config_token
-    if _as_bool(connection.get("require_token", False), "connection.require_token") and not token:
-        raise ValueError(f"authentication token is missing; set env {env_name} or connection.token")
+    if not token and _as_bool(connection.get("require_token", False), "connection.require_token"):
+        default = Path(__file__).resolve().parents[3] / "vb3_robot_server/token_list.txt"
+        path = Path(os.environ.get("VB3_TOKEN_FILE", default)).expanduser()
+        with path.open(encoding="utf-8") as lines:
+            token = next((line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")), None)
+        if not token:
+            raise ValueError(f"authentication token is missing; set {env_name} or check {path}")
     return token
 
 
