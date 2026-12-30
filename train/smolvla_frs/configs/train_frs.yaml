@@ -34,9 +34,9 @@ datasets:
 # SmolVLA 预测、反向积分 latent 和 GT action。每个数据集写独立子目录。
 action_cache:
   # cache v3 additionally stores the normalized current observation.state.
-  root: ~/FRS_Tact/cache/pick_tube_05/action_cache
+  root: ~/FRS_Tact/cache/pick_tube_05/action_cache_shared_steps
   model_sample_steps: 10
-  reverse_steps: 20
+  # 反演步数由 configs/tacfrs.yaml 统一指定，严格固定为 15 步，不得随意修改。
   reverse_solver: slerpflow
   # H100 aggressive cache pipeline: 8 spawn workers decode/prefetch RGB while
   # the GPU processes a 64-sample SmolVLA + SlerpFlow batch.
@@ -59,7 +59,7 @@ action_cache:
 # 在生成完整 action cache 前，用相同样本和 seed 比较 FireFlow/SlerpFlow。
 reverse_solver_ab:
   enabled: false
-  root: ~/FRS_Tact/cache/pick_tube_05/reverse_solver_ab_k20
+  root: ~/FRS_Tact/cache/pick_tube_05/reverse_solver_ab
   max_samples_per_dataset: 512
   max_episodes: null
   # SlerpFlow 全局 mean inversion MSE 不得高于 FireFlow。

@@ -13,6 +13,7 @@ from train.smolvla.modeling import PrefixContext
 from utils.integration import euler_integrate_velocity
 from utils.integration import fireflow_integrate_velocity
 from utils.integration import slerpflow_integrate_velocity
+from utils.reversal import REVERSE_STEPS
 
 ReverseSolver = Literal["euler", "fireflow", "slerpflow"]
 
@@ -58,7 +59,7 @@ class VelocityContext:
 # JIT closures retain the functional model, not its short-lived cache or policy
 # wrapper. Python may reuse a wrapper's id when loading the next dataset.
 _PREFIX_CACHE: dict[int, Any] = {}
-_REVERSE_CACHE: dict[tuple[int, int, str], Any] = {}
+_REVERSE_CACHE: dict[tuple[int, str], Any] = {}
 
 
 def _jitted_prefix_builder(model: PreparedReverseModel):
@@ -110,10 +111,9 @@ def build_velocity_context_from_prepared(
 def _jitted_reverse_from_context(
     model: PreparedReverseModel,
     *,
-    num_steps: int,
     solver: ReverseSolver,
 ):
-    cache_key = (id(model.model), num_steps, solver)
+    cache_key = (id(model.model), solver)
     run = _REVERSE_CACHE.get(cache_key)
     if run is not None:
         return run
@@ -147,7 +147,7 @@ def _jitted_reverse_from_context(
             )
             return velocity[..., : x.shape[-1]].astype(jnp.float32)
 
-        return integrate(velocity_fn, actions, num_steps=num_steps)
+        return integrate(velocity_fn, actions, num_steps=REVERSE_STEPS)
 
     _REVERSE_CACHE[cache_key] = run
     return run
@@ -158,7 +158,6 @@ def reverse_integrate_prepared_actions(
     batch: Mapping[str, Any],
     normalized_actions: jax.Array,
     *,
-    num_steps: int,
     solver: ReverseSolver = "slerpflow",
 ) -> jax.Array:
     """Reverse normalized actions using an already prepared observation batch."""
@@ -167,6 +166,6 @@ def reverse_integrate_prepared_actions(
             f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}."
         )
     context = build_velocity_context_from_prepared(model, batch)
-    return _jitted_reverse_from_context(model, num_steps=num_steps, solver=solver)(
+    return _jitted_reverse_from_context(model, solver=solver)(
         model.params, context, jnp.asarray(normalized_actions, dtype=jnp.float32)
     )

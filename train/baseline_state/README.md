@@ -5,7 +5,7 @@
 网络沿用 TacFRS 的 6 层、256D、4 heads、FFN 1024、GELU、Pre-LayerNorm、正弦时间／动作位置编码和 state MLP。移除触觉 encoder、GRU、触觉 token、触觉历史和接触 Gate。训练和部署均不需要触觉数据或权重。
 
 - VLA 原生动作宽度可为 10、20 或 padded 32；反向积分在完整模型宽度上执行，再截取修正器对应的 10／20D。
-- 默认 VLA Euler 采样 10 步，SlerpFlow 反向 50 步；这些 prefix-cache／denoise-step／solver 代码复制自 TacFRS。
+- VLA 默认使用 Euler 正向采样 10 步。SlerpFlow 反演固定为 15 步，统一读取[仓库配置](../../configs/tacfrs.yaml)，本地 YAML 和命令行不能覆盖。
 - `StateConditionedFlowDecoder(x_t, t, state=state)` 预测速度；`decode(structured_noise, state=state, vla_action=coarse)` 以 FireFlow 10 步生成 `[B,50,A]` 动作，夹爪使用 VLA 输出。
 - State 为右臂 `[B,7]` 或双臂 `[B,20]`，编码为单个 256D 条件 token；训练整 token dropout 为 0.1。
 - 损失为 structured noise→GT 的线性 Flow Matching，加权重 4 的 GT 端点 MSE；terminal／padding 通过 valid mask 排除。此消融没有触觉 Gate 或以其构建的目标。

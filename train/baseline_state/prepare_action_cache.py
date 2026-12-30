@@ -351,7 +351,6 @@ def prepare_action_cache(
                     observation_batch,
                     noise,
                     sample_steps=manifest["sample_steps"],
-                    reverse_steps=manifest["reverse_steps"],
                     solver=manifest["reverse_solver"],
                 )
                 coarse = np.asarray(coarse, dtype=np.float32)[..., :action_dim]

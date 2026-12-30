@@ -23,7 +23,7 @@ deploy:
     tactile_encoder_checkpoint: ../checkpoints/encoder/encoder_ckpt_0824
     tactile_window_divisor: 5
     history_stride: 3
-    reverse_steps: 50
+    # 反演步数统一由 configs/tacfrs.yaml 指定，严格固定为 15 步，不得随意修改。
     reverse_solver: slerpflow
     decode_steps: 10
     decode_solver: fireflow

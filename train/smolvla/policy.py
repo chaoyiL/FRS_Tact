@@ -177,7 +177,6 @@ class JaxSmolVLAPolicy:
         task: str,
         normalized_actions: jax.Array,
         *,
-        num_steps: int,
         solver: ReverseSolver,
     ) -> jax.Array:
         actions = jnp.asarray(normalized_actions, dtype=jnp.float32)
@@ -192,7 +191,6 @@ class JaxSmolVLAPolicy:
             self,
             batch,
             actions,
-            num_steps=num_steps,
             solver=solver,
         )
         if result.shape != expected or not bool(jnp.isfinite(result).all()):

@@ -157,7 +157,7 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 
 ## TacFRS 单右臂与双臂
 
-`deploy.frs.reverse_steps` 控制每次预热和推理时的反演步数。若训练缓存和部署使用的反演步数不同，另填 `deploy.frs.cache_reverse_steps` 指明权重对应的缓存步数。该字段只用于加载核对，省略时按 `reverse_steps` 核对。
+动作反演统一使用 [configs/tacfrs.yaml](../../configs/tacfrs.yaml) 中的 `train.action_cache.reverse_steps`。部署通过 YAML 锚点复用该值，严格固定为 15 步，不得随意修改。命令行和历史权重不能覆盖它。前向采样、TR 解码和动作长度独立设置。
 
 要调整每次重新推理前执行的步数，只改[单任务配置](../../configs/tacfrs.yaml)中的 `deploy.control.steps_per_inference`（整数 1～50）。默认预测 50 步，服务端依次请求配置步数的触觉修正动作，然后用新观测开始下一块。10 Hz 下执行 20 步名义上约 2 秒，实际间隔还受推理和通信耗时影响。设为 50 可执行整块。保持模型和控制两处 `action_horizon` 为 50。使用支持短块的 `vb3_robot_server` 后，步数由客户端连接时发送，改值后重新建立会话即可。
 

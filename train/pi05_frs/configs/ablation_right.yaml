@@ -12,9 +12,9 @@ datasets:
     action_key: action
 
 action_cache:
-  root: /workspace/frs_insert_01_pi05_right/action_cache_slerpflow_k50_state_v3
+  root: /workspace/frs_insert_01_pi05_right/action_cache_slerpflow_state_v3
   model_sample_steps: 10
-  reverse_steps: 50
+  # 反演步数统一由 configs/tacfrs.yaml 指定，严格固定为 15 步，不得随意修改。
   reverse_solver: slerpflow
   batch_size: 64
   load_workers: 4

@@ -19,6 +19,7 @@ from train.smolvla_frs.utils.data import (
     CachedTactileEmbeddingBatches,
     TactileConditionedBatches,
     resolve_tactile_window,
+    validate_cached_reversal,
 )
 from train.smolvla_frs.utils.gate_regions import GATE_BIN_SPECS
 from train.smolvla_frs.utils.metrics import (
@@ -30,6 +31,7 @@ from train.smolvla_frs.utils.metrics import (
 from train.smolvla_frs.utils.model import FlowSolver
 from train.smolvla_frs.utils.visualize import write_evaluation_plots
 from utils.cache import CachedPairs, MultiCachedPairs, atomic_write_json
+from utils.reversal import require_reverse_steps
 
 
 def _bimanual_gate_region(
@@ -91,6 +93,7 @@ def evaluate_decoder(
         if cache_dir is None:
             raise ValueError("cache_dir is required for single-dataset evaluation")
         pairs = CachedPairs(cache_dir)
+    validate_cached_reversal(pairs)
     model, checkpoint_metadata = load_checkpoint(checkpoint_dir)
     checkpoint_cache_digest = checkpoint_metadata.get("extra_metadata", {}).get("cache_records_sha256")
     if checkpoint_cache_digest is not None and checkpoint_cache_digest != pairs.manifest["records_sha256"]:
@@ -724,6 +727,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         ):
             if not isinstance(value, Mapping):
                 raise ValueError(f"config.{name} must be a mapping")
+        if "reverse_steps" in action_cache:
+            require_reverse_steps(action_cache["reverse_steps"])
         if not action_cache.get("root") or not tactile_cache.get("root"):
             raise ValueError("config action and tactile cache roots are required")
         training_output = pathlib.Path(str(training["output"])).expanduser()

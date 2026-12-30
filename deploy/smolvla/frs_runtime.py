@@ -26,6 +26,7 @@ from train.smolvla_frs.utils.checkpoint import load_checkpoint as load_frs_check
 from train.smolvla_frs.utils.data import resolve_tactile_window, tactile_change_from_tokens
 from train.smolvla_frs.utils.model import decode_actions
 from utils.integration import REVERSE_INTEGRATION_VERSION
+from utils.reversal import require_reverse_steps
 from utils.source_flow import reverse_integrate_prepared_actions
 
 
@@ -85,7 +86,6 @@ class FRSConfig:
     tactile_keys: tuple[str, ...]
     tactile_window_divisor: int
     history_stride: int
-    reverse_steps: int
     reverse_solver: str
     decode_steps: int
     decode_solver: str
@@ -201,20 +201,21 @@ def _positive_history_stride(raw: Mapping[str, Any]) -> int:
     return stride
 
 
-def _reject_deprecated_gate_config(raw: Mapping[str, Any]) -> None:
+def _validate_frs_options(raw: Mapping[str, Any]) -> None:
+    if "reverse_steps" in raw:
+        require_reverse_steps(raw["reverse_steps"])
     deprecated = {"gate_tau", "gate_temperature"}.intersection(raw)
     if deprecated:
         raise ValueError(f"Deprecated FRS gate config values: {sorted(deprecated)}")
 
 
 def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
-    _reject_deprecated_gate_config(raw)
+    _validate_frs_options(raw)
     required = (
         "checkpoint",
         "tactile_encoder_checkpoint",
         "tactile_keys",
         "tactile_window_divisor",
-        "reverse_steps",
         "reverse_solver",
         "decode_steps",
         "decode_solver",
@@ -235,7 +236,6 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
 
     tactile_window_divisor = int(raw["tactile_window_divisor"])
     history_stride = _positive_history_stride(raw)
-    reverse_steps = int(raw["reverse_steps"])
     decode_steps = int(raw["decode_steps"])
     max_action_abs = float(raw.get("max_normalized_action_abs", 8.0))
     max_delta_rms = float(raw.get("max_normalized_delta_rms", 4.0))
@@ -246,9 +246,9 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
         raw.get("inactive_arm_xyz_threshold_m")
     )
     gripper_gain = _gripper_gain_config(raw.get("gripper_gain"))
-    if min(tactile_window_divisor, history_stride, reverse_steps, decode_steps) <= 0:
+    if min(tactile_window_divisor, history_stride, decode_steps) <= 0:
         raise ValueError(
-            "frs tactile_window_divisor/history_stride/reverse_steps/decode_steps must be positive"
+            "frs tactile_window_divisor/history_stride/decode_steps must be positive"
         )
     if max_action_abs <= 0 or max_delta_rms <= 0:
         raise ValueError("FRS normalized-action safety limits must be positive")
@@ -269,7 +269,6 @@ def parse_frs_config(raw: Mapping[str, Any], *, config_path: Path) -> FRSConfig:
         tactile_keys=tactile_keys,
         tactile_window_divisor=tactile_window_divisor,
         history_stride=history_stride,
-        reverse_steps=reverse_steps,
         reverse_solver=reverse_solver,
         decode_steps=decode_steps,
         decode_solver=decode_solver,
@@ -292,7 +291,7 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         raise ValueError("frs must be a mapping")
     if "steering_protection_interval_s" in raw:
         raise ValueError("frs.steering_protection_interval_s is server-owned")
-    _reject_deprecated_gate_config(raw)
+    _validate_frs_options(raw)
     if raw.get("enabled", True) is False:
         return
     for key in (
@@ -300,7 +299,6 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         "tactile_encoder_checkpoint",
         "tactile_keys",
         "tactile_window_divisor",
-        "reverse_steps",
         "reverse_solver",
         "decode_steps",
         "decode_solver",
@@ -328,13 +326,12 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
         min(
             int(raw["tactile_window_divisor"]),
             _positive_history_stride(raw),
-            int(raw["reverse_steps"]),
             int(raw["decode_steps"]),
         )
         <= 0
     ):
         raise ValueError(
-            "frs tactile_window_divisor/history_stride/reverse_steps/decode_steps must be positive"
+            "frs tactile_window_divisor/history_stride/decode_steps must be positive"
         )
     if str(raw["reverse_solver"]) not in {"euler", "fireflow", "slerpflow"}:
         raise ValueError("frs.reverse_solver must be euler, fireflow, or slerpflow")
@@ -602,11 +599,6 @@ class FRSSteeringPolicy:
                 f"{prefix} sample_steps",
             )
             _require_equal(
-                int(source.get("reverse_steps", 0)),
-                self.config.reverse_steps,
-                f"{prefix} reverse_steps",
-            )
-            _require_equal(
                 source.get("reverse_solver"),
                 self.config.reverse_solver,
                 f"{prefix} reverse_solver",
@@ -803,7 +795,6 @@ class FRSSteeringPolicy:
             initial_observation,
             task,
             normalized,
-            num_steps=self.config.reverse_steps,
             solver=self.config.reverse_solver,
         )
         # print("[frs] Reversal integration finished.")
@@ -1162,7 +1153,6 @@ class FRSSteeringPolicy:
             policy,
             prepared,
             vla_actions,
-            num_steps=self.config.reverse_steps,
             solver=self.config.reverse_solver,
         )
 

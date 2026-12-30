@@ -19,6 +19,7 @@ def prepare(full_config: Path, output_root: Path | None = None, *, include_varia
     """在输出根目录的 configs/ 下生成 YAML，沿用 Full 的数据和缓存，所有新组从头训练。"""
     full = load_config(full_config)
     validate_config(full, check_paths=False)
+    full["action_cache"].pop("reverse_steps", None)  # 生成的配置继承统一 YAML。
     spec = TRSpec.from_config(full)
     hp = full["frs_training"]
     if not spec.predicts_delta or spec.tr_variant != "full":

@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 import numpy as np
 
+from utils.reversal import require_reverse_steps
+
 
 CACHE_VERSION = 1
 MANIFEST_NAME = "manifest.json"
@@ -192,6 +194,7 @@ def _validate_manifest_input(manifest: Mapping[str, Any], action_dim: int) -> No
     missing = [key for key in required if key not in manifest]
     if missing:
         raise ValueError(f"manifest missing required fields: {', '.join(missing)}")
+    require_reverse_steps(manifest["reverse_steps"])
     if not isinstance(manifest["dataset_identity"], Mapping) or not isinstance(manifest["split"], Mapping):
         raise ValueError("manifest dataset_identity and split must be mappings")
     if not isinstance(manifest["source_variant"], Mapping):
@@ -463,6 +466,7 @@ def _load_manifest(cache_dir: Path) -> dict[str, Any]:
         raise ValueError(
             "unsupported cache manifest version; rebuild action caches to include normalized state and episode starts"
         )
+    require_reverse_steps(manifest.get("reverse_steps"))
     return manifest
 
 

@@ -8,6 +8,8 @@
 | 双手 SmolVLA + FRS | `scripts/start_smolvla_frs.sh` | `configs/deploy_frs.yaml` |
 | 右手纯视觉 PyTorch SmolVLA | `scripts/start_smolvla_right.sh` | `configs/deploy_smolvla_pytorch_right.yaml` |
 
+FRS 动作反演统一读取[全仓配置](../../configs/tacfrs.yaml)，固定为 15 步。正向采样和解码步数分别由 `num_steps`、`frs.decode_steps` 控制。
+
 从仓库根目录启动：
 
 ```bash

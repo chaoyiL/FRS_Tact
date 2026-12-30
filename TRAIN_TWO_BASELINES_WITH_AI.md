@@ -133,7 +133,7 @@ Hugging Face token 仅用于认证，读取后通过进程内参数或受限环�
 
    两个 baseline 使用同一数据、源 VLA、归一化统计、相机映射、`frame_stride: 5`、`split_seed: 42`、train／validation／test 比例 `0.8/0.1/0.1` 和训练 seed `0`。维持模板的训练目标及网络结构，默认完整训练 50 epochs，学习率 `3e-4`、weight decay `1e-4`。
 
-   act_inter 保留触觉配置、冻结 encoder、10 帧触觉历史和 stride 3，以 VLA 动作为起点。state 配置包含 `reverse_steps: 50`、`reverse_solver: slerpflow`，去除触觉相关配置，以 structured noise 为起点。两者保留各自既有 loss 与 gripper 行为，FireFlow 解码 10 步。
+   act_inter 保留触觉配置、冻结 encoder、10 帧触觉历史和 stride 3，以 VLA 动作为起点。state 使用 `reverse_solver: slerpflow`，反演固定为 15 步，统一读取 [configs/tacfrs.yaml](configs/tacfrs.yaml)。去除触觉相关配置，以 structured noise 为起点。两者保留各自既有 loss 与 gripper 行为，FireFlow 解码 10 步。
 
    明确写入 `dataset.root/repo_id/action_key/camera_map/rename_map`、源模型和 norm 资产、`cache.*_root`、`decoder.output`、动作与 state 维度。state 的 YAML 使用自己的 schema。初次训练 `decoder.resume: false`；只有相同实验存在兼容 `last.pt` 时才设置为 true。
 

@@ -27,10 +27,18 @@ from train.smolvla_frs.utils.window_io import (
     load_tactile_windows,
 )
 from utils.cache import CachedPairs, MultiCachedPairs
+from utils.reversal import require_reverse_steps
 
 Array = jax.Array
 SplitName = Literal["train", "val"]
 LossMode = Literal["gt", "predicted", "gated"]
+
+
+def validate_cached_reversal(pairs: CachedPairs | MultiCachedPairs) -> None:
+    """训练和评估只使用统一反演步数生成的动作缓存。"""
+    sources = pairs.sources if isinstance(pairs, MultiCachedPairs) else (pairs,)
+    for source in sources:
+        require_reverse_steps(source.manifest.get("configuration", {}).get("reverse_steps"))
 
 
 def resolve_tactile_window(*, action_horizon: int, window_divisor: int) -> int:

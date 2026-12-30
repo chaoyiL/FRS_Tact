@@ -18,7 +18,7 @@ frs:
     - observation.images.tactile_right_1
   tactile_window_divisor: 4
   history_stride: 3
-  reverse_steps: 20
+  # 反演步数由 configs/tacfrs.yaml 统一指定，严格固定为 15 步，不得随意修改。
   reverse_solver: slerpflow
   decode_steps: 10
   decode_solver: fireflow

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 
 import yaml
+
+from utils.reversal import REVERSE_STEPS
 
 
 _CAMERA_MAP = {
@@ -88,7 +90,7 @@ class SourceConfig:
     model_action_dim: int
     paligemma_variant: str
     action_expert_variant: str
-    reverse_steps: int = 50
+    reverse_steps: int = field(init=False, default=REVERSE_STEPS)
     reverse_solver: str = "slerpflow"
 
     @property
@@ -191,6 +193,8 @@ class DeploymentConfig:
 
 
 def _source(raw: Mapping[str, Any]) -> SourceConfig:
+    if "reverse_steps" in raw:
+        raise ValueError("source.reverse_steps 仅可在 configs/tacfrs.yaml 统一指定")
     if "camera_map" in raw:
         raise ValueError("source.camera_map is fixed by the model profile")
     result = SourceConfig(
@@ -205,7 +209,6 @@ def _source(raw: Mapping[str, Any]) -> SourceConfig:
         action_expert_variant=_string(
             _required(raw, "action_expert_variant", "source"), "source.action_expert_variant"
         ),
-        reverse_steps=_positive(raw.get("reverse_steps", 50), "source.reverse_steps"),
         reverse_solver=_string(raw.get("reverse_solver", "slerpflow"), "source.reverse_solver"),
     )
     if result.action_horizon != 50 or (result.action_dim, result.state_dim) not in ((10, 7), (20, 20)):

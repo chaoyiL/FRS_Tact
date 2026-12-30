@@ -21,6 +21,7 @@ from packaging.markers import default_environment
 from packaging.requirements import Requirement
 import yaml
 
+from utils.reversal import REVERSE_STEPS, require_reverse_steps
 from utils.tacfrs import TRSpec
 
 from train.pi05_frs.utils.path_safety import validate_fresh_output_root
@@ -1105,9 +1106,9 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
                 f"{sorted(camera_map)!r} != {sorted(profile['camera_slots'])!r}"
             )
 
+    require_reverse_steps(action_cache.get("reverse_steps", REVERSE_STEPS))
     for key, default in (
         ("model_sample_steps", 10),
-        ("reverse_steps", 50),
         ("batch_size", 16),
         ("load_workers", 4),
         ("flush_every", 8),

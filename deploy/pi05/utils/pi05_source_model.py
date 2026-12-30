@@ -19,6 +19,7 @@ import flax.nnx as nnx
 import jax
 import jax.numpy as jnp
 
+from utils.reversal import REVERSE_STEPS, require_reverse_steps
 from lerobot.policies.pi05_jax import Observation, Pi0, frs as _frs
 from lerobot.policies.pi05_jax.frs import Pi0PrefixCache
 from .integration import (
@@ -100,6 +101,7 @@ def _jitted_sample(model: Pi0, *, num_steps: int):
 
 
 def _jitted_reverse(model: Pi0, *, num_steps: int, solver: ReverseSolver):
+    require_reverse_steps(num_steps)
     cache_key = _cache_key(model, num_steps, solver)
     jitted = _REVERSE_CACHE.get(cache_key)
     if jitted is None:
@@ -136,13 +138,14 @@ def sample_and_reverse(
     noise: jax.Array,
     *,
     sample_steps: int,
-    reverse_steps: int,
+    reverse_steps: int = REVERSE_STEPS,
     solver: ReverseSolver = "fireflow",
 ) -> tuple[jax.Array, jax.Array]:
     """One shared prefix encode, then sample t:1->0 and reverse t:0->1. Mirrors
     utils/source_model.py:sample_and_reverse for SmolVLA."""
-    if sample_steps <= 0 or reverse_steps <= 0:
-        raise ValueError("sample_steps and reverse_steps must be positive.")
+    require_reverse_steps(reverse_steps)
+    if sample_steps <= 0:
+        raise ValueError("sample_steps must be positive.")
     if solver not in ("euler", "fireflow", "slerpflow"):
         raise ValueError(
             f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}."
@@ -162,10 +165,11 @@ def reverse_integrate_actions(
     observation: Observation,
     actions: jax.Array,
     *,
-    num_steps: int,
+    num_steps: int = REVERSE_STEPS,
     solver: ReverseSolver = "euler",
 ) -> jax.Array:
     """Integrate model-space actions from data time t=0 to base noise time t=1."""
+    require_reverse_steps(num_steps)
     if solver not in ("euler", "fireflow", "slerpflow"):
         raise ValueError(
             f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}."

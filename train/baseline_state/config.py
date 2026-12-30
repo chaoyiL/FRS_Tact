@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isclose
 from pathlib import Path
 from typing import Any, Mapping
 
 import yaml
+
+from utils.reversal import REVERSE_STEPS
 
 
 def _mapping(value: object, name: str) -> Mapping[str, Any]:
@@ -122,11 +124,13 @@ class SourcePolicyConfig:
     action_expert_variant: str
     use_quantile_norm: bool
     allow_download: bool
-    reverse_steps: int = 50
+    reverse_steps: int = field(init=False, default=REVERSE_STEPS)
     reverse_solver: str = "slerpflow"
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> "SourcePolicyConfig":
+        if "reverse_steps" in raw:
+            raise ValueError("source.reverse_steps 仅可在 configs/tacfrs.yaml 统一指定")
         return cls(
             checkpoint=_path(_required(raw, "checkpoint", "source"), "source.checkpoint"),
             norm_stats_dir=_path(_required(raw, "norm_stats_dir", "source"), "source.norm_stats_dir"),
@@ -151,7 +155,6 @@ class SourcePolicyConfig:
                 _required(raw, "use_quantile_norm", "source"), "source.use_quantile_norm"
             ),
             allow_download=_boolean(_required(raw, "allow_download", "source"), "source.allow_download"),
-            reverse_steps=_positive_integer(raw.get("reverse_steps", 50), "source.reverse_steps"),
             reverse_solver=_string(raw.get("reverse_solver", "slerpflow"), "source.reverse_solver"),
         )
 

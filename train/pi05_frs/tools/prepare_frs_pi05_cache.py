@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from utils.reversal import REVERSE_STEPS
 from train.pi05_frs.tools.train_frs import (
     DEFAULT_CONFIG,
     load_config,
@@ -130,7 +131,7 @@ def prepare_from_config(config: Mapping[str, Any]) -> list[Path]:
             paligemma_variant=str(model_config.get("paligemma_variant", "gemma_2b")),
             action_expert_variant=str(model_config.get("action_expert_variant", "gemma_300m")),
             model_sample_steps=int(cache_config.get("model_sample_steps", 10)),
-            reverse_steps=int(cache_config.get("reverse_steps", 50)),
+            reverse_steps=REVERSE_STEPS,
             reverse_solver=str(cache_config.get("reverse_solver", "fireflow")),
             batch_size=int(cache_config.get("batch_size", 16)),
             load_workers=int(cache_config.get("load_workers", 4)),

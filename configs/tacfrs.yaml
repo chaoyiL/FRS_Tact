@@ -13,7 +13,8 @@ train:
   action_cache:
     root: train/pi05_frs/outputs/insert02/actions
     model_sample_steps: 10
-    reverse_steps: 50
+    # 全仓唯一的动作反演步数。严格固定为 15 步，不得随意修改，命令行不可覆盖。
+    reverse_steps: &reverse_steps 15
     reverse_solver: slerpflow
     batch_size: 64
     load_workers: 4
@@ -122,7 +123,7 @@ deploy:
     tactile_window_divisor: 5
     history_stride: 3
     tactile_refresh: live  # 两版 TR-07 full 评测可选 frozen / every_6
-    reverse_steps: 50
+    reverse_steps: *reverse_steps  # 与训练共用，禁止单独修改。
     reverse_solver: slerpflow
     decode_steps: 10
     decode_solver: fireflow

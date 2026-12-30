@@ -26,7 +26,7 @@ source:
   action_expert_variant: gemma_300m_lora
   use_quantile_norm: true
   allow_download: false
-  reverse_steps: 50
+  # 反演步数统一由 configs/tacfrs.yaml 指定，严格固定为 15 步，不得随意修改。
   reverse_solver: slerpflow
 cache:
   action_root: /workspace/baseline_state/action_cache_structured_noise_v1

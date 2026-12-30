@@ -64,6 +64,7 @@ def build_configs(
                 composite_decode_target="gt", **{key: 0.0 for key in DISABLED_AUXILIARIES}
             )
         validate_config(config, check_paths=False)
+        config["action_cache"].pop("reverse_steps", None)
         configs[name] = config
     external = copy.deepcopy(configs["full"])
     external["datasets"] = [{

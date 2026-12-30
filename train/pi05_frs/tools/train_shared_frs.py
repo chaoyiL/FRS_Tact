@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from train.pi05_frs.tools.train_frs import preflight_environment
+from utils.reversal import REVERSE_STEPS, require_reverse_steps
 from utils.tacfrs import TRSpec
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +54,7 @@ def load_shared_config(path: Path) -> dict:
             raise ValueError(f"{field} must be a positive integer")
     if type(config["seed"]) is not int or config["seed"] < 0:
         raise ValueError("seed must be a non-negative integer")
+    require_reverse_steps(config["cache"].get("reverse_steps", REVERSE_STEPS))
     training = config["training"]
     if training["loss_mode"] not in ("gt", "bimanual_gated"):
         raise ValueError("Shared decoder uses flow matching, not a learned residual head")

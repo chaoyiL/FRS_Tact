@@ -43,6 +43,7 @@ from utils.cache import records_digest
 from utils.cache import split_episodes
 from utils.cache import trim_episode_tail
 from utils.integration import REVERSE_INTEGRATION_VERSION
+from utils.reversal import REVERSE_STEPS, require_reverse_steps
 from utils.source_model import deterministic_noise
 from utils.source_model import inversion_mse
 from utils.source_model import sample_and_reverse
@@ -165,7 +166,6 @@ def _configuration(
     rename_map: Mapping[str, str] | None,
     normalization_source: str,
     model_sample_steps: int,
-    reverse_steps: int,
     reverse_solver: str,
     inference_seed: int,
     split_seed: int,
@@ -185,7 +185,7 @@ def _configuration(
         "rename_map": dict(rename_map) if rename_map is not None else None,
         "normalization_source": normalization_source,
         "model_sample_steps": model_sample_steps,
-        "reverse_steps": reverse_steps,
+        "reverse_steps": REVERSE_STEPS,
         "reverse_solver": reverse_solver,
         "reverse_integration_version": REVERSE_INTEGRATION_VERSION,
         "inference_seed": inference_seed,
@@ -481,7 +481,6 @@ def prepare_cache(
     normalization_source: str = "checkpoint",
     allow_download: bool = False,
     model_sample_steps: int,
-    reverse_steps: int,
     reverse_solver: str,
     batch_size: int,
     inference_seed: int,
@@ -497,8 +496,8 @@ def prepare_cache(
     video_backend: str | None = None,
     worker_timeout_seconds: float = 300.0,
 ) -> dict[str, Any]:
-    if model_sample_steps <= 0 or reverse_steps <= 0 or batch_size <= 0:
-        raise ValueError("model_sample_steps, reverse_steps, and batch_size must all be positive.")
+    if model_sample_steps <= 0 or batch_size <= 0:
+        raise ValueError("model_sample_steps and batch_size must be positive.")
     if reverse_solver not in ("euler", "fireflow", "slerpflow"):
         raise ValueError(
             "reverse_solver must be 'euler', 'fireflow', or 'slerpflow', "
@@ -550,7 +549,6 @@ def prepare_cache(
         rename_map=rename_map,
         normalization_source=normalization_source,
         model_sample_steps=model_sample_steps,
-        reverse_steps=reverse_steps,
         reverse_solver=reverse_solver,
         inference_seed=inference_seed,
         split_seed=split_seed,
@@ -731,7 +729,7 @@ def prepare_cache(
         heartbeat = (
             _progress_heartbeat(
                 f"first batch XLA compile/warmup "
-                f"(solver={reverse_solver}, reverse_steps={reverse_steps}, batch_size={batch_size})"
+                f"(solver={reverse_solver}, reverse_steps={REVERSE_STEPS}, batch_size={batch_size})"
             )
             if batch_number == 0
             else nullcontext()
@@ -743,7 +741,6 @@ def prepare_cache(
                 observation_batch,
                 noise,
                 sample_steps=model_sample_steps,
-                reverse_steps=reverse_steps,
                 solver=reverse_solver,
             )
             if batch_number == 0:
@@ -794,7 +791,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-download", action="store_true")
     parser.add_argument("--cache-dir", type=pathlib.Path, required=True)
     parser.add_argument("--model-sample-steps", type=int, default=10)
-    parser.add_argument("--reverse-steps", type=int, default=50)
     parser.add_argument(
         "--reverse-solver",
         choices=("euler", "fireflow", "slerpflow"),
@@ -849,7 +845,6 @@ def prepare_from_cli_args(argv: Sequence[str] | None = None) -> None:
         normalization_source=args.normalization_source,
         allow_download=args.allow_download,
         model_sample_steps=args.model_sample_steps,
-        reverse_steps=args.reverse_steps,
         reverse_solver=args.reverse_solver,
         batch_size=args.batch_size,
         inference_seed=args.inference_seed,
@@ -908,6 +903,11 @@ def prepare_tactile_embeddings_from_config(
 
 
 def prepare_from_config(config: Mapping[str, Any]) -> list[Path]:
+    cache_config = config.get("action_cache") or {}
+    if not isinstance(cache_config, Mapping) or not cache_config.get("root"):
+        raise ValueError("config.action_cache.root is required")
+    if "reverse_steps" in cache_config:
+        require_reverse_steps(cache_config["reverse_steps"])
     prepare_tactile_embeddings_from_config(config)
     checkpoint = Path(str(config["checkpoint"])).expanduser()
     if not checkpoint.is_dir():
@@ -917,9 +917,6 @@ def prepare_from_config(config: Mapping[str, Any]) -> list[Path]:
     datasets = config.get("datasets") or []
     if not isinstance(datasets, list) or not datasets:
         raise ValueError("config.datasets must be a non-empty list")
-    cache_config = config.get("action_cache") or {}
-    if not isinstance(cache_config, Mapping) or not cache_config.get("root"):
-        raise ValueError("config.action_cache.root is required")
     cache_root = Path(str(cache_config["root"])).expanduser()
     outputs: list[Path] = []
 
@@ -942,7 +939,6 @@ def prepare_from_config(config: Mapping[str, Any]) -> list[Path]:
             normalization_source="checkpoint",
             allow_download=bool(config.get("allow_download", False)),
             model_sample_steps=int(cache_config.get("model_sample_steps", 10)),
-            reverse_steps=int(cache_config.get("reverse_steps", 50)),
             reverse_solver=str(cache_config.get("reverse_solver", "slerpflow")),
             batch_size=int(cache_config.get("batch_size", 16)),
             inference_seed=int(cache_config.get("inference_seed", 0)),

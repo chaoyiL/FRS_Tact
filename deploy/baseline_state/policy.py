@@ -159,7 +159,6 @@ class Pi05VisualPolicy:
             prepared,
             self._noise,
             sample_steps=num_steps,
-            reverse_steps=self.config.reverse_steps,
             solver=self.config.reverse_solver,
         )
         expected = (1, self.config.action_horizon, self.config.model_action_dim)

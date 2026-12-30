@@ -12,6 +12,7 @@ import numpy as np
 
 from lerobot.policies.pi05_jax import Observation, Pi0, frs as _frs
 from lerobot.policies.pi05_jax.frs import Pi0PrefixCache
+from utils.reversal import REVERSE_STEPS
 
 ReverseSolver = Literal["euler", "fireflow", "slerpflow"]
 
@@ -247,8 +248,8 @@ def _jitted_sample(model: Pi0, *, num_steps: int):
     return jitted
 
 
-def _jitted_reverse(model: Pi0, *, num_steps: int, solver: ReverseSolver):
-    cache_key = _cache_key(model, num_steps, solver)
+def _jitted_reverse(model: Pi0, *, solver: ReverseSolver):
+    cache_key = _cache_key(model, REVERSE_STEPS, solver)
     jitted = _REVERSE_CACHE.get(cache_key)
     if jitted is None:
         if solver == "euler":
@@ -266,7 +267,7 @@ def _jitted_reverse(model: Pi0, *, num_steps: int, solver: ReverseSolver):
             def velocity_fn(x: jax.Array, t: jax.Array) -> jax.Array:
                 return _frs.denoise_step(merged, cache, x, t)
 
-            return integrate(velocity_fn, jnp.asarray(actions, dtype=jnp.float32), num_steps=num_steps)
+            return integrate(velocity_fn, jnp.asarray(actions, dtype=jnp.float32), num_steps=REVERSE_STEPS)
 
         _REVERSE_CACHE[cache_key] = jitted
     return jitted
@@ -284,13 +285,12 @@ def sample_and_reverse(
     noise: jax.Array,
     *,
     sample_steps: int,
-    reverse_steps: int,
     solver: ReverseSolver = "fireflow",
 ) -> tuple[jax.Array, jax.Array]:
     """One shared prefix encode, then sample t:1->0 and reverse t:0->1. Mirrors
     utils/source_model.py:sample_and_reverse for SmolVLA."""
-    if sample_steps <= 0 or reverse_steps <= 0:
-        raise ValueError("sample_steps and reverse_steps must be positive.")
+    if sample_steps <= 0:
+        raise ValueError("sample_steps must be positive.")
     if solver not in ("euler", "fireflow", "slerpflow"):
         raise ValueError(f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}.")
 
@@ -299,7 +299,7 @@ def sample_and_reverse(
     _, state = nnx.split(model)
     cache = _jitted_prefix(model)(state, observation)
     predicted = _jitted_sample(model, num_steps=sample_steps)(state, cache, noise)
-    x_base = _jitted_reverse(model, num_steps=reverse_steps, solver=solver)(state, cache, predicted)
+    x_base = _jitted_reverse(model, solver=solver)(state, cache, predicted)
     return predicted, x_base
 
 
@@ -308,7 +308,6 @@ def reverse_integrate_actions(
     observation: Observation,
     actions: jax.Array,
     *,
-    num_steps: int,
     solver: ReverseSolver = "euler",
 ) -> jax.Array:
     """Integrate model-space actions from data time t=0 to base noise time t=1."""
@@ -316,6 +315,6 @@ def reverse_integrate_actions(
         raise ValueError(f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}.")
     _, state = nnx.split(model)
     cache = _jitted_prefix(model)(state, observation)
-    return _jitted_reverse(model, num_steps=num_steps, solver=solver)(
+    return _jitted_reverse(model, solver=solver)(
         state, cache, jnp.asarray(actions, dtype=jnp.float32)
     )

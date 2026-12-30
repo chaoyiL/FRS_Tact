@@ -17,6 +17,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from utils.reversal import REVERSE_STEPS, require_reverse_steps
 from lerobot.datasets import LeRobotDataset, LeRobotDatasetMetadata
 from lerobot.datasets.dataset_sources import resolve_source_visual_keys
 from lerobot.datasets.sample_utils import to_numpy
@@ -285,7 +286,7 @@ def prepare_cache(
     paligemma_variant: str = "gemma_2b",
     action_expert_variant: str = "gemma_300m",
     model_sample_steps: int,
-    reverse_steps: int,
+    reverse_steps: int = REVERSE_STEPS,
     reverse_solver: str,
     batch_size: int,
     load_workers: int,
@@ -301,9 +302,10 @@ def prepare_cache(
     num_train_episodes: int | None = None,
     num_val_episodes: int | None = None,
 ) -> pathlib.Path:
-    if min(model_sample_steps, reverse_steps, batch_size, load_workers) <= 0:
+    require_reverse_steps(reverse_steps)
+    if min(model_sample_steps, batch_size, load_workers) <= 0:
         raise ValueError(
-            "model_sample_steps, reverse_steps, batch_size, and load_workers must all be positive."
+            "model_sample_steps, batch_size, and load_workers must all be positive."
         )
     if reverse_solver not in ("euler", "fireflow", "slerpflow"):
         raise ValueError(

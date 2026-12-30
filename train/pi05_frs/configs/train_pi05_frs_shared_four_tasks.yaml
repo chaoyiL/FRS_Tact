@@ -55,7 +55,7 @@ cache:
   batch_size: 32
   load_workers: 4
   model_sample_steps: 10
-  reverse_steps: 50
+  # 反演步数统一由 configs/tacfrs.yaml 指定，严格固定为 15 步，不得随意修改。
   reverse_solver: slerpflow
   frame_stride: 5
   drop_tail_action_chunks: 1

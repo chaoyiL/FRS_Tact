@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 import numpy as np
 
+from utils.reversal import require_reverse_steps
+
 CACHE_VERSION = 3
 MANIFEST_NAME = "manifest.json"
 X_BASE_NAME = "x_base.npy"
@@ -625,6 +627,7 @@ class CachedPairs:
     def __init__(self, cache_dir: str | pathlib.Path):
         self.cache_dir = pathlib.Path(cache_dir)
         self.manifest = load_manifest(self.cache_dir)
+        require_reverse_steps(self.manifest["configuration"].get("reverse_steps"))
         self.arrays = open_cache_arrays(self.cache_dir)
         validate_cache_records(self.manifest, self.arrays)
 

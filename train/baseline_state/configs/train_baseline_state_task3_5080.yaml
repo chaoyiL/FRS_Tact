@@ -55,5 +55,5 @@ source:
   sample_steps: 10
   seed: 0
   use_quantile_norm: true
-  reverse_steps: 50
+  # 反演步数统一由 configs/tacfrs.yaml 指定，严格固定为 15 步，不得随意修改。
   reverse_solver: slerpflow

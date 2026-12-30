@@ -12,6 +12,7 @@ import yaml
 from train.pi05_frs.tools.prepare_tr07_ablation import T3_FULL, prepare
 from train.pi05_frs.tools.train_frs import load_config, validate_config
 from train.pi05_frs.training import _matches_checkpoint, _metadata
+from utils.reversal import REVERSE_STEPS
 from utils.tacfrs import TRSpec, TR_VARIANTS
 from utils.tr_decoder import DecoderConfig
 
@@ -29,6 +30,7 @@ class AblationConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old = copy.deepcopy(full)
+            old["action_cache"]["reverse_steps"] = REVERSE_STEPS
             old_hp = old["frs_training"]
             del old_hp["sampled_step_weight"], old_hp["live_supervision"]
             old_hp.update(output=str(root / "full"), resume=True, resume_from=str(root / "previous"))
@@ -37,6 +39,7 @@ class AblationConfigTest(unittest.TestCase):
             paths = prepare(source)
             self.assertEqual([p.stem for p in paths], ["loss_no_alignment", "loss_no_endpoint"])
             for path in paths:
+                self.assertNotIn("reverse_steps", yaml.safe_load(path.read_text())["train"]["action_cache"])
                 config = load_config(path)
                 validate_config(config, check_paths=False)
                 expected = copy.deepcopy(full)

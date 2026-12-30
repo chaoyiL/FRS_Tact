@@ -2,7 +2,7 @@
 
 本目录独立部署冻结 Pi0.5 和 `train/baseline_state` 生成的 state-only Flow 权重。无需触觉 encoder、触觉图像、触觉历史或接触 Gate。视觉／任务指令仅用于上游 VLA；修正网络的唯一条件是当前 normalized state。
 
-网络：6 层、256D、4 heads、FFN 1024、GELU、Pre-LayerNorm、一个 state 条件 token；右臂 7D state／10D action，双臂 20D state／20D action，动作长度均为 50。SlerpFlow 反向 50 步构造 structured noise；FireFlow 10 步完成修正。
+网络：6 层、256D、4 heads、FFN 1024、GELU、Pre-LayerNorm、一个 state 条件 token；右臂 7D state／10D action，双臂 20D state／20D action，动作长度均为 50。SlerpFlow 反演固定为 15 步，统一读取[仓库配置](../../configs/tacfrs.yaml)，本地 YAML 和命令行不能覆盖。FireFlow 解码 10 步完成修正。
 
 ## 入口与配置
 

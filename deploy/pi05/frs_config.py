@@ -9,6 +9,8 @@ from numbers import Integral
 from numbers import Real
 from typing import Any
 
+from utils.reversal import REVERSE_STEPS, require_reverse_steps
+
 
 @dataclass(frozen=True)
 class GripperHysteresisConfig:
@@ -44,14 +46,11 @@ def _integer(value: Any, name: str) -> int:
     return int(value)
 
 
-def parse_cache_reverse_steps(raw: Mapping[str, Any]) -> int | None:
-    """显式指定要核对的训练缓存反演步数，省略时与部署步数一致。"""
-    if "cache_reverse_steps" not in raw:
-        return None
-    steps = _integer(raw["cache_reverse_steps"], "frs.cache_reverse_steps")
-    if steps <= 0:
-        raise ValueError("frs.cache_reverse_steps must be positive")
-    return steps
+def parse_reverse_steps(raw: Mapping[str, Any]) -> int:
+    """所有部署入口与训练共用同一个反演步数。"""
+    if "cache_reverse_steps" in raw:
+        raise ValueError("frs.cache_reverse_steps 已移除，反演步数统一由 configs/tacfrs.yaml 指定")
+    return require_reverse_steps(raw.get("reverse_steps", REVERSE_STEPS))
 
 
 def parse_task_switch(config: Mapping[str, Any]) -> int:
@@ -187,14 +186,12 @@ def validate_frs_config_section(config: Mapping[str, Any]) -> None:
     )
     if isinstance(spec, SharedFRSSpec) and raw.get("verify_source_checkpoint_fingerprint"):
         raise ValueError("shared-v1 has no source checkpoint fingerprint")
-    if parse_cache_reverse_steps(raw) is not None and isinstance(spec, SharedFRSSpec):
-        raise ValueError("shared-v1 does not support frs.cache_reverse_steps")
+    parse_reverse_steps(raw)
     required = (
         "checkpoint",
         "tactile_encoder_checkpoint",
         "tactile_keys",
         "tactile_window_divisor",
-        "reverse_steps",
         "reverse_solver",
         "decode_steps",
         "decode_solver",

@@ -63,12 +63,11 @@ def sample_and_reverse(
     noise: jax.Array,
     *,
     sample_steps: int,
-    reverse_steps: int,
     solver: ReverseSolver = "slerpflow",
 ) -> tuple[jax.Array, jax.Array]:
     """One shared prefix encode, then sample t:1→0 and reverse t:0→1."""
-    if sample_steps <= 0 or reverse_steps <= 0:
-        raise ValueError("sample_steps and reverse_steps must be positive.")
+    if sample_steps <= 0:
+        raise ValueError("sample_steps must be positive.")
     if solver not in ("euler", "fireflow", "slerpflow"):
         raise ValueError(
             f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}."
@@ -79,7 +78,7 @@ def sample_and_reverse(
     predicted = _jitted_sample_from_context(model, num_steps=sample_steps)(
         model.params, context, padded_noise
     )
-    x_base = _jitted_reverse_from_context(model, num_steps=reverse_steps, solver=solver)(
+    x_base = _jitted_reverse_from_context(model, solver=solver)(
         model.params, context, predicted
     )
     return predicted, x_base

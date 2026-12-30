@@ -15,6 +15,8 @@ Pass another YAML as the first argument when needed. The default is
 准备触觉与动作缓存并训练。动作缓存通过 `train.smolvla.cache_source` 加载冻结策略，
 与部署端复用 `utils.source_flow` 的反向积分。
 
+动作反演从[统一配置](../../configs/tacfrs.yaml)读取，固定为 15 步。CLI 不提供反演步数选项。训练与评估会核对每个数据源的缓存清单，使用其他反演步数生成的缓存需要重新计算。
+
 ## Direct training
 
 ```bash

@@ -29,6 +29,7 @@ from train.smolvla_frs.utils.bimanual_schema import (  # noqa: E402
     validate_bimanual_objective_metadata,
     validate_bimanual_tactile_keys,
 )
+from utils.reversal import require_reverse_steps
 
 LossMode = Literal["gt", "predicted", "gated", "bimanual_gated"]
 DecodeSolver = Literal["euler", "fireflow"]
@@ -549,6 +550,7 @@ def train_decoder(
         TactileConditionedBatches,
         gate_weights_from_change,
         resolve_tactile_window,
+        validate_cached_reversal,
     )
     from train.smolvla_frs.utils.gate_regions import GATE_BIN_SPECS
     from train.smolvla_frs.utils.history_plot import plot_training_history
@@ -908,6 +910,7 @@ def train_decoder(
         if cache_dir is None:
             raise ValueError("cache_dir is required when cache_dirs is not provided")
         pairs = CachedPairs(cache_dir)
+    validate_cached_reversal(pairs)
     if (
         loss_mode == "bimanual_gated"
         and int(pairs.manifest["action_dim"]) != BIMANUAL_ACTION_DIM
@@ -2520,6 +2523,8 @@ def train_from_config(config: Mapping[str, Any]) -> None:
     ):
         if not isinstance(value, Mapping):
             raise ValueError(f"config.{name} must be a mapping")
+    if "reverse_steps" in action_cache:
+        require_reverse_steps(action_cache["reverse_steps"])
     if not action_cache.get("root") or not tactile_cache.get("root"):
         raise ValueError("action_cache.root and tactile_embedding_cache.root are required")
     if loss_settings.loss_mode == BIMANUAL_LOSS_MODE:

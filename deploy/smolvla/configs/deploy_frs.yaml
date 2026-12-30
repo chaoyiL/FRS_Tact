@@ -44,7 +44,7 @@ frs:
   tactile_window_divisor: 4
   # 从当前帧往回抽帧；1 = 连续帧，3 = 每隔 2 帧取一次。
   history_stride: 3
-  reverse_steps: 20
+  # 反演步数由 configs/tacfrs.yaml 统一指定，严格固定为 15 步，不得随意修改。
   reverse_solver: slerpflow
   decode_steps: 10
   decode_solver: fireflow

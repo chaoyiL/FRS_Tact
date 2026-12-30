@@ -13,7 +13,7 @@ train:
   action_cache:
     root: train/pi05_frs/outputs/T3/actions
     model_sample_steps: 10
-    reverse_steps: 50
+    # 反演步数统一由 configs/tacfrs.yaml 指定，严格固定为 15 步，不得随意修改。
     reverse_solver: slerpflow
     batch_size: 64
     load_workers: 4

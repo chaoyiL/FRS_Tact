@@ -17,6 +17,7 @@ import yaml
 
 from train.smolvla_frs.prepare_frs_caches import prepare_cache
 from utils.cache import atomic_write_json, load_manifest, open_cache_arrays
+from utils.reversal import require_reverse_steps
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "train_frs.yaml"
 SOLVERS = ("fireflow", "slerpflow")
@@ -101,7 +102,6 @@ def _prepare_one(
         normalization_source="checkpoint",
         allow_download=bool(config.get("allow_download", False)),
         model_sample_steps=int(action_cache.get("model_sample_steps", 10)),
-        reverse_steps=int(action_cache.get("reverse_steps", 50)),
         reverse_solver=solver,
         batch_size=int(action_cache.get("batch_size", 16)),
         inference_seed=int(action_cache.get("inference_seed", 0)),
@@ -138,6 +138,8 @@ def compare_from_config(
     action_cache = config.get("action_cache") or {}
     if not isinstance(action_cache, Mapping):
         raise ValueError("config.action_cache must be a mapping")
+    if "reverse_steps" in action_cache:
+        require_reverse_steps(action_cache["reverse_steps"])
     max_samples = int(settings.get("max_samples_per_dataset", 512))
     if max_samples < 2:
         raise ValueError("reverse_solver_ab.max_samples_per_dataset must be at least 2")

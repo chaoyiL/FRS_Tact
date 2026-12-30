@@ -36,6 +36,7 @@ def build_uniform_configs(base: dict, *, root: Path, epochs: int = 20) -> dict[s
             if name == "gt_endpoint":
                 training.update(low_gate_safety_weight=0., rank_weight=0., repair_weight=0.)
             validate_config(config, check_paths=False)
+            config["action_cache"].pop("reverse_steps", None)
             configs[f"{scope}/{name}"] = config
     return configs
 
