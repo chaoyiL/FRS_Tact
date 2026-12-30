@@ -1,5 +1,7 @@
 # π0.5 单任务 TacFRS
 
+四个任务分别训练残差模型时，见[四任务训练清单](TR07_TRAINING_CHECKLIST.md)。其中列出了数据和源权重、16 组消融的训练参数及上传范围。本轮不额外训练 Full。
+
 [统一配置](../../configs/tacfrs.yaml)的 `train` 和 `deploy` 独立读取，均以 `TR-07-residual` 为主链路。默认训练单右臂、每臂输出 9 维，输出到 `train/pi05_frs/outputs/insert02/tr07_residual`。[四任务部署](../../deploy/pi05/README.md)默认使用发布的残差权重。部署新训练的模型时，用 `--frs-checkpoint` 指定对应的 `best` 或 `last`。
 
 原版 `TR-07` 已基本弃用，未来可能移除。复现原版时，训练须显式设置 `train.tr_version: TR-07` 并使用独立输出目录，部署须显式选择 `gate` 和对应的原版权重。
@@ -68,13 +70,13 @@ T3 插管沿用 [Residual Full 配方](configs/t3_residual_full.yaml)。三组�
 
 | 输出目录 | `live_supervision` | `aux_decode_weight` | 实时分支的监督 |
 | --- | --- | ---: | --- |
-| `full`（已有对照） | `row`（默认） | 4 | 第 k 行 FM 和端点 |
+| `full`（配对对照） | `row`（默认） | 4 | 第 k 行 FM 和端点 |
 | `loss_no_alignment`（L1） | `all` | 4 | 全部 H 行分别对齐各自的速度和残差目标，按位置取均值 |
 | `loss_no_endpoint`（L2） | `row` | 0 | 第 k 行 FM。两路均跳过训练端点积分，`decode`、`row_decode` 记零 |
 
 `row_fm` 和 `row_decode` 始终记录实时分支的加权均值。两项消融各自从头训练，不叠加，不从 Full 续训。旧快照缺少 `live_supervision` 时按 `row` 识别。监督范围或端点系数不同的断点不能混用。
 
-先核对 Full 的资产路径、`insert_01` 的 300 条训练和 35 条验证轨迹，以及动作和触觉缓存。默认模板使用仓库相对路径，已有 Full 可直接用 `--full-config` 指定其训练 YAML。生成器只写新配置，默认放在 Full 输出的同级 `configs/`。加 `--include-variants` 可一次生成两项损失消融和上述四个模型变体。
+先核对 Full 的资产路径、`insert_01` 的 300 条训练和 35 条验证轨迹，以及动作和触觉缓存。历史发布权重的反演步数与当前训练不同，配对条件见[四任务训练清单](TR07_TRAINING_CHECKLIST.md)。默认模板使用仓库相对路径，已有同条件 Full 可用 `--full-config` 指定其训练 YAML。生成器只写新配置，默认放在 Full 输出的同级 `configs/`。加 `--include-variants` 可一次生成两项损失消融和上述四个模型变体。
 
 ```bash
 export PYTHONPATH="$PWD/train/pi05_frs/src:$PWD" PYTHONSAFEPATH=1
