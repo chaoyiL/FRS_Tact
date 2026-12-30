@@ -21,6 +21,7 @@ from train.pi05_frs.tools.train_frs import (
 )
 from train.pi05_frs.utils import checkpoint, model as flow
 from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches, resolve_tactile_window
+from train.pi05_frs.utils.objective_schema import live_supervision
 from train.pi05_frs.utils.tactile_gate import (
     gate_weights_from_change, tactile_change_from_tokens, tactile_change_per_wrist_from_tokens,
 )
@@ -198,12 +199,15 @@ def _metadata(config, data, spec):
     }
     if spec.aligned:
         extra.update(
+            live_supervision=live_supervision(spec, hp),
             initial_state={"full": "reverse", "action_init": "action", "direct_residual": "none",
                            "state_only": "reverse", "random_action_cond": "independent_normal"}[spec.tr_variant],
             uses_reverse=spec.uses_reverse, uses_flow=spec.uses_flow,
             output_target=spec.output_target, condition_mode=spec.condition_mode,
             noise_seed_strategy="seed_epoch_source_episode_frame" if spec.uses_plan_condition else None,
         )
+        if spec.uses_flow:
+            extra["aux_decode_weight"] = hp.get("aux_decode_weight", 4.0)
     if not spec.predicts_delta:
         extra.update(
             gate_tau=hp.get("gate_tau", 0.5),
@@ -221,13 +225,21 @@ def _matches_checkpoint(saved, cfg, extra, spec, *, evaluate=False):
     """旧 Full 在已通过语义与参数校验后补齐新引入的默认元数据。"""
     decoder = copy.deepcopy(saved["decoder_config"])
     metadata = copy.deepcopy(checkpoint_extra(saved["extra_metadata"]))
-    if spec.predicts_delta:
-        # 顶层是实际权重。续训必须相同，离线验证始终只取实时行。
+    if spec.aligned:
         extra = copy.deepcopy(extra)
         for item in (metadata, extra):
-            item.get("training_configuration", {}).get("frs_training", {}).pop("sampled_step_weight", None)
-            if evaluate:
-                item.pop("sampled_step_weight", None)
+            hp = item.get("training_configuration", {}).get("frs_training", {})
+            # 旧快照均为行监督，端点系数仅保存在训练配置中。
+            item.setdefault("live_supervision", "row")
+            hp.setdefault("live_supervision", "row")
+            if spec.uses_flow:
+                hp.setdefault("aux_decode_weight", 4.0)
+                item.setdefault("aux_decode_weight", hp["aux_decode_weight"])
+            if spec.predicts_delta:
+                # 顶层记录实际权重。续训必须相同，离线验证始终只取实时行。
+                hp.pop("sampled_step_weight", None)
+                if evaluate:
+                    item.pop("sampled_step_weight", None)
     if spec.tr_variant == "full":
         decoder.setdefault("condition_mode", "tactile_state")
         metadata.setdefault("tr_variant", "full")
@@ -283,6 +295,7 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
             raise ValueError("checkpoint 训练配置或缓存来源与当前实验不一致")
         if evaluate:
             print(json.dumps({"epoch": saved["epoch"], "tr_version": spec.tr_version, "tr_variant": spec.tr_variant,
+                              **{k: extra[k] for k in ("live_supervision", "aux_decode_weight") if k in extra},
                               "tactile_refresh": tactile_refresh, "checkpoint": str(snapshot),
                               "trainable_parameters": sum(x.size for x in jax.tree_util.tree_leaves(nnx.state(model, nnx.Param))),
                               **validate(model)}))

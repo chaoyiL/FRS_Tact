@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from flax import nnx
 
 from train.pi05_frs.utils import model as flow
+from train.pi05_frs.utils.objective_schema import live_supervision
 from utils.tacfrs import TRSpec
 from utils.tr_decoder import TactileConditionedFlowDecoder
 
@@ -29,6 +30,7 @@ def loss_components(
     keep: jax.Array,
 ) -> dict[str, jax.Array]:
     """返回已加权的各项均值。u 为流时间，k 是独立抽样的执行位置。"""
+    live_scope = live_supervision(spec, training)
     a, gt = batch["vla"], batch["gt"]
     beta = sampled_step_weight(spec, training)
     state, tactile = (batch["state"], batch["tactile"]) if beta < 1 else (None, None)
@@ -137,15 +139,23 @@ def loss_components(
         fm = flow.flow_matching_loss_per_sample(
             model, base, target, u, tactile, state=state, state_keep_mask=keep, **plan_args,
         )
-        end = flow.decode_actions(model, base, tactile, state=state, **opts)
         terms["fm"] = (1 - beta) * jnp.mean(fm)
-        terms["decode"] = (1 - beta) * decode_weight * endpoint(end, gt, a, gate)
+        if decode_weight:
+            end = flow.decode_actions(model, base, tactile, state=state, **opts)
+            terms["decode"] = (1 - beta) * decode_weight * endpoint(end, gt, a, gate)
+        else:
+            terms["decode"] = jnp.zeros_like(terms["fm"])
     time = u[:, None, None]
     x = (1 - time) * base + time * live_target
-    live_v = model(x, u, live, state=live_state, state_keep_mask=keep, **plan_args)[rows]
-    live_end = flow.decode_actions(model, base, live, state=live_state, **opts)[rows]
-    terms["row_fm"] = beta * jnp.mean(jnp.square(live_v - (live_target - base)[rows]))
-    terms["row_decode"] = beta * decode_weight * endpoint(live_end, gt[rows], a[rows], live_gate)
+    # L1 仍用 k 时刻的反馈，只把预测和目标的监督范围同时扩展到整块。
+    selected = rows if live_scope == "row" else slice(None)
+    live_v = model(x, u, live, state=live_state, state_keep_mask=keep, **plan_args)[selected]
+    terms["row_fm"] = beta * jnp.mean(jnp.square(live_v - (live_target - base)[selected]))
+    if decode_weight:
+        live_end = flow.decode_actions(model, base, live, state=live_state, **opts)[selected]
+        terms["row_decode"] = beta * decode_weight * endpoint(live_end, gt[selected], a[selected], live_gate)
+    else:
+        terms["row_decode"] = jnp.zeros_like(terms["row_fm"])
     return terms
 
 

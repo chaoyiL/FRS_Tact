@@ -161,7 +161,7 @@ PI05_FRS_DEPLOY_CONFIG=configs/tacfrs_shared.yaml bash deploy/pi05/scripts/start
 
 要调整每次重新推理前执行的步数，只改[单任务配置](../../configs/tacfrs.yaml)中的 `deploy.control.steps_per_inference`（整数 1～50）。默认预测 50 步，服务端依次请求配置步数的触觉修正动作，然后用新观测开始下一块。10 Hz 下执行 20 步名义上约 2 秒，实际间隔还受推理和通信耗时影响。设为 50 可执行整块。保持模型和控制两处 `action_horizon` 为 50。使用支持短块的 `vb3_robot_server` 后，步数由客户端连接时发送，改值后重新建立会话即可。
 
-[统一配置](../../configs/tacfrs.yaml)默认部署原版 TR-07。切换版本时同时修改同一文件中的 `deploy.tr_version` 和 `deploy.frs.checkpoint`。训练段独立生效。下表两份快照均对应 `deploy.tr_variant: full`。两版均支持[五项消融](../../train/pi05_frs/README.md#tr-07-五项消融)。
+[统一配置](../../configs/tacfrs.yaml)默认部署原版 TR-07。切换版本时同时修改同一文件中的 `deploy.tr_version` 和 `deploy.frs.checkpoint`。训练段独立生效。下表两份快照均对应 `deploy.tr_variant: full`。两版均支持[模型变体与触觉刷新](../../train/pi05_frs/README.md#tr-07-消融)。两项残差损失消融也使用 `full`，部署只需切换到对应的残差权重。
 
 | `deploy.tr_version` | Insert02 单右臂第 40 轮推理快照，相对 YAML 目录 | 归一化动作 |
 | --- | --- | --- |

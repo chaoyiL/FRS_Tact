@@ -1,0 +1,90 @@
+# T3 插管。复用原 Full 时，请将资产、缓存和输出路径指向该次训练的实际位置。
+train:
+  tr_version: TR-07-residual
+  tr_variant: full
+  num_arms: 1
+  output_dim_per_arm: 9
+  checkpoint: checkpoints/model/pi05_task3_0830_1w
+  allow_download: false
+  datasets:
+  - repo_id: KaiyueChen/insert_01
+    root: data/lerobot_v30/KaiyueChen/insert_01
+    action_key: action
+  action_cache:
+    root: train/pi05_frs/outputs/T3/actions
+    model_sample_steps: 10
+    reverse_steps: 50
+    reverse_solver: slerpflow
+    batch_size: 64
+    load_workers: 4
+    flush_every: 8
+    inference_seed: 0
+    split_seed: 42
+    val_fraction: 0.1
+    frame_stride: 5
+    drop_tail_action_chunks: 1
+    max_episodes: null
+    max_samples: null
+    num_train_episodes: 300
+    num_val_episodes: 35
+  tactile_embedding_cache:
+    enabled: true
+    root: train/pi05_frs/outputs/T3/tactile
+    dtype: float16
+    precompute_batch_size: 128
+    precompute_num_workers: 4
+    precompute_prefetch_factor: 2
+    precompute_video_backend: torchcodec
+    precompute_flush_every: 20
+  model:
+    use_tactile_encoder: true
+    tactile_encoder_path: checkpoints/encoder/encoder_ckpt_0824
+    freeze_tactile_encoder: true
+    tactile_embedding_dim: 512
+    tactile_image_size: 224
+    state_conditioning: true
+    state_dropout_rate: 0.1
+    action_horizon: 50
+    paligemma_variant: gemma_2b_lora
+    action_expert_variant: gemma_300m_lora
+  norm_stats:
+    dir: checkpoints/model/pi05_task3_0830_1w/assets
+    asset_id: insert_0102_train90
+    use_quantile_norm: true
+  frs_training:
+    output: train/pi05_frs/outputs/T3/residual/full
+    tactile_window_divisor: 5
+    history_stride: 3
+    sampled_step_weight: 0.5  # 与 d285331 的双分支 Full 一致
+    live_supervision: row
+    aux_decode_weight: 4.0
+    aux_decode_steps: 10
+    aux_decode_solver: fireflow
+    gate_tau: 0.4
+    gate_temperature: 0.1
+    rank_low_gate_threshold: 0.3
+    rank_high_gate_threshold: 0.7
+    low_gate_safety_weight: 0.5
+    low_gate_safety_margin: 0.03
+    rank_weight: 4.0
+    rank_margin: 0.0
+    repair_weight: 2.0
+    repair_margin: 0.0
+    model_dim: 256
+    depth: 6
+    num_heads: 4
+    mlp_ratio: 4
+    learning_rate: 0.0003
+    weight_decay: 0.0001
+    grad_clip_norm: 1.0
+    warmup_epochs: 2
+    lr_reference_dim: 256
+    min_lr_ratio: 0.1
+    lr_schedule: cosine
+    batch_size: 32
+    epochs: 40
+    validation_steps: 10
+    eval_every: 2
+    seed: 42
+    resume: false
+    resume_from: null

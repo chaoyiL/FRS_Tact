@@ -31,6 +31,7 @@ from train.pi05_frs.utils.bimanual_schema import validate_bimanual_action_dim
 from train.pi05_frs.utils.bimanual_schema import validate_bimanual_tactile_keys
 from train.pi05_frs.utils.objective_schema import COMPOSITE_GATED_LOSS_MODE
 from train.pi05_frs.utils.objective_schema import LEARNED_RESIDUAL_GATED_LOSS_MODE
+from train.pi05_frs.utils.objective_schema import live_supervision
 
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
@@ -130,6 +131,7 @@ STATE_ACTION_PROFILES = {
 NORM_STATS_KEYS = {"dir", "asset_id", "use_quantile_norm"}
 TRAINING_KEYS = {
     "sampled_step_weight",
+    "live_supervision",
     "output",
     "tactile_window_divisor",
     "history_stride",
@@ -952,6 +954,7 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
             if not (0 < weight < 1 or (spec.predicts_delta and weight == 1)):
                 interval = "(0, 1]" if spec.predicts_delta else "(0, 1)"
                 raise ValueError(f"{spec.tr_version} 的 sampled_step_weight 必须在 {interval} 内")
+    live_supervision(spec, training)
     loss_mode = training.get("loss_mode", "gt")
     from train.pi05_frs.utils.objective_schema import validate_uniform_objective
     validate_uniform_objective(

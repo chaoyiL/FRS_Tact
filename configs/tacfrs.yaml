@@ -54,6 +54,8 @@ train:
     use_quantile_norm: true
   frs_training:
     # sampled_step_weight 缺省时，TR-07-residual 仅监督实时行（1.0），TR-07 两路等权（0.5）。
+    # T3 残差版 full 的两项损失消融见 train/pi05_frs/configs/t3_residual_full.yaml。
+    # 两组均显式设置 sampled_step_weight: 0.5。L1 改 live_supervision: all（默认 row），L2 仅改 aux_decode_weight: 0。
     # TR-07-residual 另用 train/pi05_frs/outputs/insert02/tr07_residual。
     output: train/pi05_frs/outputs/insert02/tr07
     tactile_window_divisor: 5

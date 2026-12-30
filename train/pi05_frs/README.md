@@ -29,11 +29,15 @@
 - **TR-07-residual** 默认只计算第 k 行的 `FM_k + 4 × endpoint_k`，记录 `row_fm` 和 `row_decode`。目标 `Y = G − A`，端点项为预测残差与 Y 的均方误差。旋转在 6D 表示上逐分量做差。训练跳过块起点条件的前向计算，不使用 Gate 或首帧基线。验证和推理将残差加回 A。
 - **TR-07** 默认使用 `0.5 × (FM + 4 × endpoint) + 0.5 × (FM_k + 4 × endpoint_k)`。整块分支使用起点 t 的观测，以首帧触觉为基线，用逐腕三段 Gate 构造 `Y = g G + (1 − g) A`。实时分支只用当前 Gate 重算第 k 行的 Y。端点项分别计算对 G、A 的 MSE，再按 g 和 1 − g 加权。
 
-`frs_training.sampled_step_weight` 是实时行权重，整块权重为其补数。残差版取值 (0, 1]，默认 1.0。原版取值 (0, 1)，默认 0.5。启用整块监督时额外记录 `fm`、`decode`，两路共享 A、Z、流时间 u 和状态丢弃掩码。`aux_decode_weight` 控制端点项系数，默认为 4。Safety、Rank、Repair 仅用于 TR-04。
+`frs_training.sampled_step_weight` 是实时分支权重，块首分支权重为其补数。残差版取值 (0, 1]，默认 1.0。原版取值 (0, 1)，默认 0.5。启用块首分支时额外记录 `fm`、`decode`，两路共享 A、Z、流时间 u 和状态丢弃掩码。`aux_decode_weight` 控制端点项系数，默认为 4。Safety、Rank、Repair 仅用于 TR-04。
 
 续训要求完整优化器状态和相同的实际监督权重。复现或续训原先两路等权的残差模型时，显式设置 `sampled_step_weight: 0.5`。已有残差权重仍可离线评估和部署。旧残差配置需将版本名从 `TR-07` 改为 `TR-07-residual`，保留原路径。加载时按 `loss_mode=aligned_residual_flow` 或 `aligned_direct_residual` 识别残差版，两版权重不可混用。
 
-## TR-07 五项消融
+## TR-07 消融
+
+两版 TR-07 共用四个模型变体和一项触觉刷新消融。残差版另有[两项损失消融](#残差版损失消融)，均使用普通训练入口，无需 `--ablation`。
+
+### 模型变体与触觉刷新
 
 在 [同一份配置](../../configs/tacfrs.yaml) 的 `train` 和 `deploy` 段分别选择 `tr_version` 和 `tr_variant`。两版均支持下表所有设置，使用普通训练入口。部署时选择与权重相符的版本、变体、臂数和维度，并修改 `deploy.frs.checkpoint`。
 
@@ -53,6 +57,37 @@
 五项消融均可离线计算误差。每个版本分别训练 `full` 和四个非默认变体，使用独立的 `train.frs_training.output`。对各自的 `best` 执行 `--evaluate`，固定验证集、动作通道和种子以便比较。触觉刷新只需复用 `full` 的权重，合计 5 份权重、7 组评估（含实时对照）。
 
 触觉刷新消融只适用于两版 `full`。部署设置 `deploy.frs.tactile_refresh`，离线用 `--evaluate --eval-tactile-refresh live|frozen|every_6`。离线评估时，执行行 k 对应的触觉窗口分别截至第 k 行、第 0 行或第 `(k // 6) * 6` 行，状态始终取第 k 行。部署冻结模式取块内首次请求的触觉，原版若启用低 Gate 旁路，Gate 使用同一可见窗口。训练期间验证始终使用实时触觉。离线验证只对抽样行评分。
+
+### 残差版损失消融
+
+T3 插管沿用 [Residual Full 配方](configs/t3_residual_full.yaml)。三组均为 `TR-07-residual`、`tr_variant: full`，显式写入 `sampled_step_weight: 0.5`，匹配 `d285331` 的两路等权训练。块首分支始终监督整块，实时分支始终使用 t+k 的触觉和状态。下表的开关均位于 `train.frs_training`。
+
+| 输出目录 | `live_supervision` | `aux_decode_weight` | 实时分支的监督 |
+| --- | --- | ---: | --- |
+| `full`（已有对照） | `row`（默认） | 4 | 第 k 行 FM 和端点 |
+| `loss_no_alignment`（L1） | `all` | 4 | 全部 H 行分别对齐各自的速度和残差目标，按位置取均值 |
+| `loss_no_endpoint`（L2） | `row` | 0 | 第 k 行 FM。两路均跳过训练端点积分，`decode`、`row_decode` 记零 |
+
+`row_fm` 和 `row_decode` 始终记录实时分支的加权均值。两项消融各自从头训练，不叠加，不从 Full 续训。旧快照缺少 `live_supervision` 时按 `row` 识别。监督范围或端点系数不同的断点不能混用。
+
+先核对 Full 的资产路径、`insert_01` 的 300 条训练和 35 条验证轨迹，以及动作和触觉缓存。默认模板使用仓库相对路径，已有 Full 可直接用 `--full-config` 指定其训练 YAML。生成器只写新配置，默认放在 Full 输出的同级 `configs/`。加 `--include-variants` 可一次生成两项损失消融和上述四个模型变体。
+
+```bash
+export PYTHONPATH="$PWD/train/pi05_frs/src:$PWD" PYTHONSAFEPATH=1
+PY=train/pi05_frs/.venv/bin/python
+ROOT=train/pi05_frs/outputs/T3/residual
+"$PY" -m train.pi05_frs.tools.prepare_tr07_ablation --output-root "$ROOT"
+
+# 复用已准备好的同源缓存，先 L1 后 L2。每组训练完成后独立重载 best。
+for name in loss_no_alignment loss_no_endpoint; do
+  cfg="$ROOT/configs/$name.yaml"
+  "$PY" -m train.pi05_frs.tools.train_frs --config "$cfg" --check-schema || break
+  "$PY" -m train.pi05_frs.tools.train_frs --config "$cfg" || break
+  "$PY" -m train.pi05_frs.tools.train_frs --config "$cfg" --evaluate || break
+done
+```
+
+三组均从反演 Z 出发，验证和部署保持 10 步 FireFlow、实时反馈和当前行执行。单臂 9 维动作取 `A_k + 预测残差_k`，夹爪沿用 VLA。按最小 `val_mse_gt` 选择 best，另报 `history.csv` 第 40 轮的 last。35 条验证轨迹参与选模，比较验证误差时使用 `100 × (消融 / Full − 1)%`，实机成功率单独报告。
 
 ## 训练和离线验证
 
