@@ -38,7 +38,7 @@ def load_checkpoint(
     with (directory / CHECKPOINT_NAME).open(encoding="utf-8") as file:
         metadata = json.load(file)
     spec.validate_checkpoint(metadata)
-    config = DecoderConfig(**metadata["decoder_config"])
+    config = DecoderConfig.from_checkpoint(metadata["decoder_config"])
     model = TactileConditionedFlowDecoder(config, rngs=nnx.Rngs(0))
     state, full_template = _full_parameter_state(model)
     ordered_full = sorted(full_template.items(), key=lambda item: _path_name(item[0]))

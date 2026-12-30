@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import dataclasses
 import json
 import math
 from pathlib import Path
@@ -87,9 +86,9 @@ def train_shared(
         extra = metadata.get("extra_metadata", {})
         if extra.get("shared_frs_interface_version") != 1 or extra.get("cache_sha256") != data.fingerprint:
             raise ValueError("Shared checkpoint/cache provenance differs")
-        if extra.get("training_configuration") != training or metadata[
-            "decoder_config"
-        ] != dataclasses.asdict(decoder_config):
+        if extra.get("training_configuration") != training or DecoderConfig.from_checkpoint(
+            metadata["decoder_config"]
+        ) != decoder_config:
             raise ValueError("Shared checkpoint/training configuration differs")
         start_epoch = int(metadata["epoch"]) + 1
     else:

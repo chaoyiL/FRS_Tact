@@ -2,21 +2,30 @@
 
 import copy
 import dataclasses
+import json
 from pathlib import Path
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
+import jax
+import numpy as np
 import yaml
+from flax import nnx
 
 from deploy.pi05.deployment import make_server_config
+from deploy.pi05.frs_inference.decoder_checkpoint import load_checkpoint as load_deployment_checkpoint
+from deploy.pi05.frs_spec import SharedFRSSpec
 from deploy.pi05.run_task import DEFAULT_CONFIG, load_task_config
 from train.pi05_frs.tools.prepare_tr07_ablation import T3_FULL, prepare
 from train.pi05_frs.tools.train_frs import DEFAULT_CONFIG as TRAIN_CONFIG, load_config, validate_config
 from train.pi05_frs.training import _matches_checkpoint, _metadata
+from train.pi05_frs.utils import checkpoint
 from utils.reversal import REVERSE_STEPS, require_reverse_steps
-from utils.tacfrs import TRSpec, TR_VARIANTS
-from utils.tr_decoder import DecoderConfig
+from utils.tacfrs import TRSpec, TR_VARIANTS, checkpoint_extra
+from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
 
 class TaskDeploymentTest(unittest.TestCase):
@@ -54,6 +63,12 @@ class TaskDeploymentTest(unittest.TestCase):
                 self.assertEqual(default, load_task_config(DEFAULT_CONFIG, task, "residual"))
                 self.assertEqual(default["tr_version"], "TR-07-residual")
                 self.assertTrue(default["frs"]["checkpoint"].endswith(f"/{task}/residual/full/best"))
+                gate = load_task_config(DEFAULT_CONFIG, task, "gate")
+                self.assertEqual(gate["tr_version"], "TR-07-gate")
+                self.assertTrue(gate["frs"]["checkpoint"].endswith(f"/{task}/gate/full/best"))
+        for policy in ("tr04", "tr06"):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                load_task_config(DEFAULT_CONFIG, "T3", policy)
 
     def test_reload_shared_controls_without_writing_task_files(self):
         source = yaml.safe_load(DEFAULT_CONFIG.read_text())
@@ -81,7 +96,7 @@ class TaskDeploymentTest(unittest.TestCase):
                             self.assertEqual(cfg["norm_stats"]["asset_id"], deploy["tasks"][task]["asset_id"])
                             self.assertEqual(wire["language_prompt"], deploy["tasks"][task]["language_prompt"])
                             if mode == "frs":
-                                self.assertEqual(cfg["tr_version"], "TR-07" if policy == "gate" else "TR-07-residual")
+                                self.assertEqual(cfg["tr_version"], "TR-07-gate" if policy == "gate" else "TR-07-residual")
                                 self.assertTrue(cfg["frs"]["checkpoint"].endswith(f"/{task}/{policy}/full/best"))
                             else:
                                 self.assertNotIn("tr_version", cfg)
@@ -106,6 +121,143 @@ class TaskDeploymentTest(unittest.TestCase):
         for task, policy in (("T1", "residual"), ("T3", "pi05"), ("T3", "gate")):
             with self.assertRaises(ValueError):
                 load_task_config(DEFAULT_CONFIG, task, policy, "full")
+
+
+class TRSpecTest(unittest.TestCase):
+    def test_only_named_single_task_versions_are_accepted(self):
+        for version, predicts_delta, gated in (
+            ("TR-07-gate", False, True),
+            ("TR-07-residual", True, False),
+        ):
+            with self.subTest(version=version):
+                spec = TRSpec.from_config({"tr_version": version, "num_arms": 1, "output_dim_per_arm": 9})
+                self.assertTrue(spec.aligned)
+                self.assertEqual(spec.predicts_delta, predicts_delta)
+                self.assertEqual(spec.uses_tactile_gate, gated)
+                self.assertEqual(spec.supports_low_gate_bypass, gated)
+                self.assertFalse(TRSpec(version, 2, 9).supports_low_gate_bypass)
+        for version in ("TR-04", "TR-06", "TR-07"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                TRSpec.from_config({"tr_version": version, "num_arms": 1, "output_dim_per_arm": 9})
+        with self.assertRaisesRegex(ValueError, "output_mode"):
+            DecoderConfig.from_checkpoint({
+                "action_dim": 9, "action_horizon": 3, "tactile_window": 2,
+                "output_mode": "learned_residual_gate", "residual_bound": 0.5,
+            })
+
+    def test_legacy_weights_are_identified_by_loss_mode_without_mutation(self):
+        for variant in sorted(TR_VARIANTS):
+            with self.subTest(variant=variant):
+                gate = TRSpec("TR-07-gate", 1, 9, variant)
+                residual = TRSpec("TR-07-residual", 1, 9, variant)
+                decoder = dataclasses.asdict(DecoderConfig(
+                    action_dim=9, action_horizon=3, tactile_window=2,
+                    num_tactile_tokens=2, state_conditioning=True, state_dim=7,
+                    output_mode=gate.output_mode, condition_mode=gate.condition_mode,
+                ))
+                if variant == "full":
+                    decoder.pop("condition_mode")
+                for spec, other in ((gate, residual), (residual, gate)):
+                    legacy = {
+                        **spec.metadata, "tr_version": "TR-07",
+                        "training_configuration": {"tr_version": "TR-07", "tr_variant": variant},
+                    }
+                    if variant == "full":
+                        legacy.pop("tr_variant")
+                    before = copy.deepcopy(legacy)
+                    normalized = checkpoint_extra(legacy)
+                    self.assertEqual(normalized["tr_version"], spec.tr_version)
+                    self.assertEqual(normalized["training_configuration"]["tr_version"], spec.tr_version)
+                    self.assertEqual(legacy, before)
+                    saved = {"decoder_config": decoder, "extra_metadata": legacy}
+                    spec.validate_checkpoint(saved)
+                    with self.assertRaises(ValueError):
+                        other.validate_checkpoint(saved)
+                    wrong_target = {**legacy, "output_target": other.output_target}
+                    with self.assertRaisesRegex(ValueError, "output_target"):
+                        spec.validate_checkpoint({**saved, "extra_metadata": wrong_target})
+                    for loss_mode in (None, "unknown"):
+                        invalid = {**legacy, "loss_mode": loss_mode}
+                        with self.assertRaises(ValueError):
+                            spec.validate_checkpoint({**saved, "extra_metadata": invalid})
+
+    def test_actual_legacy_checkpoints_load_for_training_and_deployment(self):
+        cases = (
+            (TRSpec("TR-07-gate", 1, 9), 9, 2, True, 7, False),
+            (TRSpec("TR-07-residual", 1, 9), 9, 2, True, 7, False),
+            (SharedFRSSpec("shared-v1", 1, 9), 20, 4, False, 0, True),
+        )
+        for spec, action_dim, tactile_tokens, state_conditioning, state_dim, tactile_identity in cases:
+            with self.subTest(version=spec.tr_version), tempfile.TemporaryDirectory() as tmp:
+                config = DecoderConfig(
+                    action_dim=action_dim, action_horizon=3, tactile_window=2,
+                    gru_hidden_dim=4, resnet_embedding_dim=4, model_dim=8, depth=1,
+                    num_heads=2, mlp_ratio=2, num_tactile_tokens=tactile_tokens,
+                    state_conditioning=state_conditioning, state_dim=state_dim,
+                    tactile_token_identity=tactile_identity,
+                )
+                model = TactileConditionedFlowDecoder(config, rngs=nnx.Rngs(7))
+                source, legacy = Path(tmp) / "source", Path(tmp) / "legacy"
+                checkpoint.save_checkpoint(source, model, epoch=1, metrics={}, extra_metadata=spec.metadata)
+                legacy.mkdir()
+                shutil.copyfile(source / checkpoint.PARAMS_NAME, legacy / checkpoint.PARAMS_NAME)
+                metadata = json.loads((source / checkpoint.CHECKPOINT_NAME).read_text())
+                metadata["version"] = 2
+                metadata.pop("generation")
+                metadata.pop("files")
+                metadata["decoder_config"]["residual_bound"] = 0.5
+                if spec.tr_version != "shared-v1":
+                    metadata["extra_metadata"]["tr_version"] = "TR-07"
+                (legacy / checkpoint.CHECKPOINT_NAME).write_text(json.dumps(metadata))
+                expected = jax.tree_util.tree_leaves(nnx.state(model, nnx.Param))
+                for loader in (checkpoint.load_checkpoint,
+                               lambda path: load_deployment_checkpoint(path, spec=spec)):
+                    restored, loaded = loader(legacy)
+                    self.assertEqual(restored.config, config)
+                    self.assertEqual(loaded, metadata)
+                    actual = jax.tree_util.tree_leaves(nnx.state(restored, nnx.Param))
+                    self.assertEqual(len(actual), len(expected))
+                    for left, right in zip(actual, expected, strict=True):
+                        np.testing.assert_array_equal(left, right)
+
+    def test_shared_resume_accepts_old_decoder_config_but_rejects_model_changes(self):
+        from train.pi05_frs.shared_training import train_shared
+
+        training = {
+            "tactile_window": 2, "history_stride": 1, "model_dim": 8, "depth": 1,
+            "num_heads": 2, "mlp_ratio": 2, "loss_mode": "bimanual_gated",
+            "batch_size": 2, "gate_tau": 0.5, "gate_temperature": 0.1, "epochs": 2,
+            "learning_rate": 1e-4, "weight_decay": 0.0, "grad_clip_norm": 1.0,
+            "warmup_epochs": 0, "min_lr_ratio": 0.1,
+        }
+        decoder = DecoderConfig(
+            action_dim=20, action_horizon=3, tactile_window=2, resnet_embedding_dim=4,
+            model_dim=8, depth=1, num_heads=2, mlp_ratio=2,
+            num_tactile_tokens=4, tactile_token_identity=True,
+        )
+        data = SimpleNamespace(horizon=3, embedding_dim=4, fingerprint="cache",
+                               selection={}, rows={"train": [(0, 0)], "val": [(0, 0)]})
+        metadata = {
+            "epoch": 1, "decoder_config": {**dataclasses.asdict(decoder), "residual_bound": 0.5},
+            "extra_metadata": {"shared_frs_interface_version": 1, "cache_sha256": "cache",
+                               "training_configuration": training},
+        }
+
+        class ConfigAccepted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = {"training": training, "seed": 1, "action_horizon": 3, "output": tmp,
+                      "tactile_encoder": "encoder", "num_train_episodes": 1, "num_val_episodes": 1}
+            with (mock.patch("train.pi05_frs.shared_data.SharedTaskData", return_value=data),
+                  mock.patch("train.pi05_frs.shared_data.encoder_fingerprint", return_value="encoder"),
+                  mock.patch("train.pi05_frs.utils.checkpoint.load_checkpoint", return_value=(None, metadata)),
+                  mock.patch("train.pi05_frs.utils.model.make_optimizer", side_effect=ConfigAccepted)):
+                with self.assertRaises(ConfigAccepted):
+                    train_shared(config, [], resume=True)
+                metadata["decoder_config"]["action_horizon"] = 4
+                with self.assertRaisesRegex(ValueError, "training configuration differs"):
+                    train_shared(config, [], resume=True)
 
 
 class AblationConfigTest(unittest.TestCase):
@@ -172,7 +324,7 @@ class AblationConfigTest(unittest.TestCase):
             ("TR-07-residual", "full", "all", 0.0),
             ("TR-07-residual", "action_init", "all", 4.0),
             ("TR-07-residual", "direct_residual", "all", 4.0),
-            ("TR-07", "full", "all", 4.0),
+            ("TR-07-gate", "full", "all", 4.0),
         ):
             cfg.update(tr_version=version, tr_variant=variant)
             cfg["frs_training"].update(live_supervision=scope, aux_decode_weight=weight)
@@ -206,3 +358,33 @@ class AblationConfigTest(unittest.TestCase):
             for target in groups:
                 self.assertEqual(_matches_checkpoint(saved, decoder, target, spec), target == expected)
         self.assertNotIn("live_supervision", old_hp)
+
+    def test_legacy_version_and_decoder_config_can_resume_same_objective(self):
+        data = SimpleNamespace(
+            pairs=SimpleNamespace(manifest={"action_dim": 10, "records_sha256": "paired", "configuration": {}}),
+            tactile_window=10, history_stride=3,
+        )
+        decoder = DecoderConfig(action_dim=9, action_horizon=50, tactile_window=10,
+                                num_tactile_tokens=2, state_dim=7, state_conditioning=True)
+        for version in ("TR-07-gate", "TR-07-residual"):
+            with self.subTest(version=version):
+                config = load_config(T3_FULL)
+                config["tr_version"] = version
+                spec = TRSpec.from_config(config)
+                extra = _metadata(config, data, spec)
+                legacy = copy.deepcopy(extra)
+                legacy["tr_version"] = "TR-07"
+                legacy["training_configuration"]["tr_version"] = "TR-07"
+                legacy["training_configuration"]["frs_training"].update(
+                    low_gate_safety_weight=0.5, low_gate_safety_margin=0.03,
+                    rank_weight=4.0, rank_margin=0.0, repair_weight=2.0, repair_margin=0.0,
+                )
+                if version == "TR-07-gate":
+                    legacy.update(residual_bound=0.25, oracle_safe_mse_threshold=0.01,
+                                  oracle_repair_mse_threshold=0.03)
+                old_decoder = {**dataclasses.asdict(decoder), "residual_bound": 0.5}
+                saved = {"decoder_config": old_decoder, "extra_metadata": legacy}
+                spec.validate_checkpoint(saved)
+                self.assertTrue(_matches_checkpoint(saved, decoder, extra, spec))
+                old_decoder["action_horizon"] += 1
+                self.assertFalse(_matches_checkpoint(saved, decoder, extra, spec))

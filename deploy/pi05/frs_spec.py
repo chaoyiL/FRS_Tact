@@ -14,8 +14,7 @@ class SharedFRSSpec(TRSpec):
             raise ValueError("shared-v1 does not support TR variants")
         if self.tr_version != "shared-v1":
             raise ValueError("Expected shared-v1")
-        if type(self.num_arms) is not int or self.num_arms not in (1, 2):
-            raise ValueError("shared-v1 requires num_arms=1 or 2")
+        self._validate_num_arms()
         if type(self.output_dim_per_arm) is not int or self.output_dim_per_arm != 9:
             raise ValueError("shared-v1 requires output_dim_per_arm=9 (VLA gripper)")
 

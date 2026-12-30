@@ -205,7 +205,7 @@ cross-attention 屏蔽空闲传感器。四路触觉有可训练的位置标识�
 
 默认 `loss_mode: bimanual_gated` 复用现有分腕三段式 VLA/mixed/GT 端点 flow matching，以及
 decode、low-safety、rank、repair 辅助项。空闲手不参与低/高 Gate 分组统计。
-Gate 是训练目标/辅助权重，沿用现有 flow decoder 的含义，没有切换到 learned residual Gate。
+Gate 用于构造训练目标和分配辅助损失权重。
 
 默认 batch 128、50 epoch、学习率 `1e-4`、warmup 2 epoch，每 5 epoch 验证。
 `balance_tasks: true` 按每任务有效帧数的倒数平衡 FM/decode 的训练贡献；安全约束沿用原来的
@@ -234,7 +234,7 @@ insert 报告为 `runs/shared_frs/evaluation_insert.json`。
 Pi0.5 反向积分得到的 `x_base` 和冻结 encoder 的触觉历史 embedding。归一化与反归一化仍使用
 该任务自己的统计量。20/32D 接口中空闲/填充维度必须从冻结 VLA 的 predicted endpoint 恢复。
 
-部署时使用 [shared-v1 配置](../../configs/tacfrs_shared.yaml) 和 [Pi0.5 共享部署入口](../../deploy/pi05/README.md#四任务共享-frs)。
+部署时在[四任务启动器](../../deploy/pi05/README.md#四任务共享-frs)中选择 `shared`，模型路径由[统一配置](../../configs/tacfrs.yaml)的 `deploy.tasks.shared_checkpoint` 指定。
 客户端根据源策略目录名与归一化资产选择活动手腕。
 
 ## 上传共享 best 到 Hugging Face

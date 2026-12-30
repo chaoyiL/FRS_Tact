@@ -1,4 +1,4 @@
-"""四任务默认使用 TR-07-residual，支持残差消融、纯视觉和历史 Gate 对照。"""
+"""四任务默认使用 TR-07-residual，支持残差消融、纯视觉和 Gate 对照。"""
 
 import argparse
 from pathlib import Path
@@ -15,10 +15,8 @@ TASKS = ("T1", "T2", "T3", "T4")
 DEFAULT_POLICY = "residual"
 FRS_VERSIONS = {
     "residual": "TR-07-residual",
-    "gate": "TR-07",
+    "gate": "TR-07-gate",
     "shared": "shared-v1",
-    "tr04": "TR-04",
-    "tr06": "TR-06",
 }
 POLICIES = ("pi05", *FRS_VERSIONS)
 REFRESH_ABLATIONS = {"full_frozen": "frozen", "full_every_6": "every_6"}
@@ -85,15 +83,13 @@ def load_task_config(
         checkpoint = frs_checkpoint.expanduser().absolute()
     elif policy == "shared":
         checkpoint = Path(tasks["shared_checkpoint"])
-    elif policy in ("gate", "residual"):
+    else:
         if ablation:
             if "ablation_root" not in selected:
                 raise ValueError(f"{task} 未配置消融权重目录 ablation_root")
             checkpoint = Path(selected["ablation_root"]) / config["tr_variant"]
         else:
             checkpoint = Path(tasks["tr07_root"]) / task / policy / "full" / "best"
-    else:
-        raise ValueError(f"{policy} 需要显式提供 --frs-checkpoint")
     frs["checkpoint"] = str(checkpoint)
     return prepare_deployment_config(config, "frs")
 
@@ -103,7 +99,7 @@ def main() -> None:
     parser.add_argument("task", choices=TASKS)
     parser.add_argument(
         "policy", nargs="?", choices=POLICIES, default=DEFAULT_POLICY,
-        help="默认 %(default)s（TR-07-residual）。gate 仅用于复现旧版 TR-07，后续可能移除。",
+        help="默认 %(default)s（TR-07-residual）；gate 选择 TR-07-gate 对照。",
     )
     parser.add_argument("--ablation", choices=ABLATIONS, help="选择残差消融，full 使用本批消融的基线")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="共享 tacfrs.yaml")

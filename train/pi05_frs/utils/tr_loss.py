@@ -14,9 +14,7 @@ from utils.tr_decoder import TactileConditionedFlowDecoder
 
 
 def sampled_step_weight(spec: TRSpec, training: Mapping[str, Any]) -> float:
-    """残差版默认只监督执行行，原版 TR-07 默认两路等权。"""
-    if not spec.aligned:
-        return 0.0
+    """残差版默认只监督执行行，TR-07-gate 默认两路等权。"""
     return training.get("sampled_step_weight", 1.0 if spec.predicts_delta else 0.5)
 
 
@@ -34,23 +32,6 @@ def loss_components(
     a, gt = batch["vla"], batch["gt"]
     beta = sampled_step_weight(spec, training)
     state, tactile = (batch["state"], batch["tactile"]) if beta < 1 else (None, None)
-    if spec.residual:
-        delta, logits = model.predict_residual_gate(
-            a, tactile, batch["baseline"], state=state, state_keep_mask=keep
-        )
-        terms = flow.learned_residual_gate_loss_components_per_sample(
-            delta, logits, a, gt,
-            oracle_safe_mse_threshold=training.get("oracle_safe_mse_threshold", 0.01),
-            oracle_repair_mse_threshold=training.get("oracle_repair_mse_threshold", 0.03),
-        )
-        weights = {
-            "gate_classification": training.get("gate_classification_weight", 1.0),
-            "residual": training.get("residual_loss_weight", 1.0),
-            "execute": training.get("execute_loss_weight", 4.0),
-            "preserve": training.get("preserve_loss_weight", 4.0),
-        }
-        return {name: weights[name] * jnp.mean(value) for name, value in terms.items()}
-
     decode_weight = training.get("aux_decode_weight", 4.0)
     steps = training.get("aux_decode_steps", 10)
     solver = training.get("aux_decode_solver", "fireflow")
@@ -79,29 +60,7 @@ def loss_components(
         return w * gt + (1 - w) * a
 
     gate = effective_gate(batch["gate"]) if spec.uses_tactile_gate else None
-    if spec.tr_version == "TR-04":
-        z = batch["z"]
-        target = flow_target(gate)
-        fm = flow.flow_matching_loss_per_sample(
-            model, z, target, u, tactile, state=state, state_keep_mask=keep,
-        )
-        decoded = flow.decode_actions(
-            model, z, tactile, state=state, state_keep_mask=keep, num_steps=steps, solver=solver,
-        )
-        e_gt, e_vla = wrist_mse(decoded, gt), wrist_mse(decoded, a)
-        end = decode_weight * flow.mixed_endpoint_mse(gate, e_gt, e_vla)
-        safety, rank, repair = flow.wrist_constraints(
-            e_gt, e_vla, wrist_mse(a, gt), batch["gate"], batch.get("source"),
-            low_gate_threshold=low, high_gate_threshold=high,
-            low_gate_safety_weight=training.get("low_gate_safety_weight", 0.5),
-            low_gate_safety_margin=training.get("low_gate_safety_margin", 0.03),
-            rank_weight=training.get("rank_weight", 4.0), rank_margin=training.get("rank_margin", 0.0),
-            repair_weight=training.get("repair_weight", 2.0), repair_margin=training.get("repair_margin", 0.0),
-        )
-        terms = {"fm": fm, "decode": end, "low_safety": safety, "rank": rank, "repair": repair}
-        return {key: jnp.mean(value) for key, value in terms.items()}
-
-    # 两版 TR-07 共用时间对齐、初态和条件分派。Gate 仅用于原版的监督。
+    # 两版 TR-07 共用时间对齐、初态和条件分派。Gate 仅用于 gate 版的监督。
     rows = jnp.arange(a.shape[0]), batch["k"]
     if not spec.uses_tactile:
         tactile = None
@@ -126,7 +85,7 @@ def loss_components(
 
     base = batch["flow_base"]
     if gt.shape != base.shape:
-        raise ValueError("TR-07 的初态必须匹配紧凑动作块")
+        raise ValueError("TR-07 系列的初态必须匹配紧凑动作块")
     target = live_target = flow_target(gate)
     if spec.uses_tactile_gate:
         # 双向注意力会读取整块，所以实时 Gate 只替换抽中的行。

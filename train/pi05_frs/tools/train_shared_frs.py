@@ -16,7 +16,7 @@ import yaml
 
 from train.pi05_frs.tools.train_frs import preflight_environment
 from utils.reversal import REVERSE_STEPS, require_reverse_steps
-from utils.tacfrs import TRSpec
+from utils.tacfrs import ArmLayout
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
 ROOT = TRAIN_ROOT.parent.parent
@@ -57,7 +57,7 @@ def load_shared_config(path: Path) -> dict:
     require_reverse_steps(config["cache"].get("reverse_steps", REVERSE_STEPS))
     training = config["training"]
     if training["loss_mode"] not in ("gt", "bimanual_gated"):
-        raise ValueError("Shared decoder uses flow matching, not a learned residual head")
+        raise ValueError("Shared training.loss_mode must be gt or bimanual_gated")
     for field in (
         "batch_size",
         "epochs",
@@ -139,9 +139,8 @@ def resolve_checkpoint(source: dict) -> Path:
 def native_config(config: dict, source: dict, *, check_paths: bool) -> tuple[dict, dict]:
     from train.pi05_frs.tools.train_frs import source_cache_dir, validate_config
 
-    single = source["native_action_dim"] == 10
-    # 共享训练使用各自原生的冻结 VLA 缓存，不复用单任务 TR 的训练超参数。
-    layout = TRSpec("TR-04", 1 if single else 2, 10)
+    # 各任务的原生 VLA 缓存按物理布局配置，与单任务策略版本无关。
+    layout = ArmLayout(1 if source["native_action_dim"] == 10 else 2)
     native = {
         "model": layout.model_config({
             "tactile_keys": list(layout.tactile_keys),

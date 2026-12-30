@@ -64,12 +64,6 @@ train:
     gate_temperature: 0.1
     rank_low_gate_threshold: 0.3
     rank_high_gate_threshold: 0.7
-    low_gate_safety_weight: 0.5
-    low_gate_safety_margin: 0.03
-    rank_weight: 4.0
-    rank_margin: 0.0
-    repair_weight: 2.0
-    repair_margin: 0.0
     model_dim: 256
     depth: 6
     num_heads: 4

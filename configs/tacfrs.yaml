@@ -1,4 +1,4 @@
-# 单任务 TacFRS 主链路为 TR-07-residual。原版 TR-07（Gate）仅保留用于历史复现，后续可能移除。
+# 单任务 TacFRS 主链路为 TR-07-residual，对照组为 TR-07-gate。
 # 训练路径相对仓库根目录。训练数据映射仅用于训练。部署时相机由机器人服务端指定。
 train:
   tr_version: TR-07-residual
@@ -55,7 +55,7 @@ train:
     asset_id: insert_0102_train90
     use_quantile_norm: true
   frs_training:
-    # sampled_step_weight 缺省时，TR-07-residual 仅监督实时行（1.0），TR-07 两路等权（0.5）。
+    # sampled_step_weight 缺省时，TR-07-residual 仅监督实时行（1.0），TR-07-gate 两路等权（0.5）。
     # T3 残差版 full 的两项损失消融见 train/pi05_frs/configs/t3_residual_full.yaml。
     # 两组均显式设置 sampled_step_weight: 0.5。L1 改 live_supervision: all（默认 row），L2 仅改 aux_decode_weight: 0。
     output: train/pi05_frs/outputs/insert02/tr07_residual
@@ -64,18 +64,11 @@ train:
     aux_decode_weight: 4.0
     aux_decode_steps: 10
     aux_decode_solver: fireflow
-    # TR-04 和原版 TR-07 使用三段 Gate。
+    # TR-07-gate 的三段 Gate 参数。
     gate_tau: 0.4
     gate_temperature: 0.1
     rank_low_gate_threshold: 0.3
     rank_high_gate_threshold: 0.7
-    # 以下 Safety、Rank、Repair 参数仅用于 TR-04。
-    low_gate_safety_weight: 0.5
-    low_gate_safety_margin: 0.03
-    rank_weight: 4.0
-    rank_margin: 0.0
-    repair_weight: 2.0
-    repair_margin: 0.0
     model_dim: 256
     depth: 6
     num_heads: 4
@@ -97,7 +90,7 @@ train:
 
 # 部署独立读取此段。相对资产路径以本文件所在目录为基准。
 deploy:
-  # 四任务入口默认选 residual（TR-07-residual），仅显式传 gate 时选旧版 TR-07。
+  # 四任务入口默认选 residual（TR-07-residual），传 gate 时选对照组 TR-07-gate。
   # 各任务在这里选择资产和提示词，共用下方 control、connection、runtime 等参数。
   tasks:
     shared_checkpoint: ../checkpoints/model/4_ckpt
@@ -144,13 +137,11 @@ deploy:
     reverse_solver: slerpflow
     decode_steps: 10
     decode_solver: fireflow
-    # 仅 TR-04、TR-06 使用。两版 TR-07 只取当前请求的执行行。
-    temporal_ensemble_coeff: 0.1
     gripper_gain: null
     verify_source_checkpoint_fingerprint: false
     max_normalized_action_abs: 8.0
     max_normalized_delta_rms: 4.0
-    hard_low_gate_bypass: false  # 仅单臂 TR-04 和使用触觉条件的单臂原版 TR-07 可开启
+    hard_low_gate_bypass: false  # 仅使用触觉条件的单臂 TR-07-gate 可开启
     max_normalized_residual_abs: 0.5
   # 仅显式启用双臂纯视觉倾转时使用。独立测试沿用短动作块，无需加载 VLA。
   manual_tilt:

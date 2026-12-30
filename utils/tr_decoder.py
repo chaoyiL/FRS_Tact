@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Mapping
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -32,7 +34,6 @@ class DecoderConfig:
     decoder_input_version: int = DECODER_INPUT_VERSION
     output_mode: str = "flow"
     condition_mode: str = "tactile_state"
-    residual_bound: float = 0.5
     tactile_token_identity: bool = False
 
     def __post_init__(self) -> None:
@@ -60,7 +61,7 @@ class DecoderConfig:
                 f"decoder_input_version must be {DECODER_INPUT_VERSION}, "
                 f"got {self.decoder_input_version}."
             )
-        if self.output_mode not in ("flow", "learned_residual_gate", "direct_residual"):
+        if self.output_mode not in ("flow", "direct_residual"):
             raise ValueError(f"unsupported decoder output_mode: {self.output_mode!r}")
         if self.condition_mode not in ("tactile_state", "state_only", "tactile_state_plan"):
             raise ValueError(f"unsupported decoder condition_mode: {self.condition_mode!r}")
@@ -68,12 +69,13 @@ class DecoderConfig:
             raise ValueError("state_only and tactile_state_plan require state conditioning")
         if self.output_mode != "flow" and self.condition_mode != "tactile_state":
             raise ValueError("non-flow outputs require tactile_state conditioning")
-        if not math.isfinite(self.residual_bound) or self.residual_bound <= 0.0:
-            raise ValueError(
-                f"residual_bound must be finite and positive, got {self.residual_bound}"
-            )
-        if self.output_mode == "learned_residual_gate" and self.action_dim not in (9, 10, 18, 20):
-            raise ValueError("learned_residual_gate requires action_dim=9, 10, 18 or 20")
+
+    @classmethod
+    def from_checkpoint(cls, raw: Mapping[str, Any]) -> DecoderConfig:
+        """旧快照会为所有输出头写入未使用的残差上限。"""
+        config = dict(raw)
+        config.pop("residual_bound", None)
+        return cls(**config)
 
     @property
     def tactile_token_dim(self) -> int:
@@ -207,11 +209,6 @@ class TactileConditionedFlowDecoder(nnx.Module):
         self.blocks = nnx.List(blocks) if hasattr(nnx, "List") else blocks
         self.out_norm = nnx.LayerNorm(config.model_dim, rngs=rngs)
         self.action_out = nnx.Linear(config.model_dim, config.action_dim, rngs=rngs)
-        if config.output_mode == "learned_residual_gate":
-            self.baseline_proj = nnx.Linear(
-                config.resnet_embedding_dim, config.model_dim, rngs=rngs
-            )
-            self.gate_out = nnx.Linear(config.model_dim, 1, rngs=rngs)
 
     def encode_tactile_tokens(self, tactile_seq: Array) -> Array:
         """``[B, T, N, D] → [B, N, H]`` via shared GRU over each sensor stream."""
@@ -340,96 +337,3 @@ class TactileConditionedFlowDecoder(nnx.Module):
         for block in self.blocks:
             x = block(x, condition) if condition_mask is None else block(x, condition, condition_mask)
         return self.action_out(self.out_norm(x))
-
-    def predict_residual_gate(
-        self,
-        vla_action: Array,
-        tactile_seq: Array,
-        episode_baseline: Array,
-        *,
-        state: Array | None = None,
-        state_keep_mask: Array | None = None,
-    ) -> tuple[Array, Array]:
-        """Predict a bounded residual and one learned Gate logit per chunk."""
-
-        if self.config.output_mode != "learned_residual_gate":
-            raise ValueError(
-                "predict_residual_gate requires output_mode='learned_residual_gate'"
-            )
-        expected_action = (
-            tactile_seq.shape[0],
-            self.config.action_horizon,
-            self.config.action_dim,
-        )
-        if vla_action.shape != expected_action:
-            raise ValueError(
-                f"Expected VLA action shape {expected_action}, got {vla_action.shape}."
-            )
-        expected_baseline = (
-            tactile_seq.shape[0],
-            self.config.num_tactile_tokens,
-            self.config.resnet_embedding_dim,
-        )
-        if episode_baseline.shape != expected_baseline:
-            raise ValueError(
-                f"Expected episode baseline shape {expected_baseline}, "
-                f"got {episode_baseline.shape}."
-            )
-        condition = self.encode_condition(tactile_seq, state, state_keep_mask)
-        baseline_tokens = self.baseline_proj(episode_baseline)
-        condition = jnp.concatenate((condition, baseline_tokens), axis=1)
-        hidden = self.action_in(vla_action)
-        hidden = hidden + sequence_position_embedding(
-            hidden.shape[1], self.config.model_dim
-        )[None, :, :]
-        for block in self.blocks:
-            hidden = block(hidden, condition)
-        hidden = self.out_norm(hidden)
-        residual = float(self.config.residual_bound) * jnp.tanh(
-            self.action_out(hidden)
-        )
-        gate_logits = self.gate_out(jnp.mean(hidden, axis=1))
-        return residual, gate_logits
-
-
-def apply_learned_residual_gate(
-    vla_action: Array,
-    residual: Array,
-    gate_logits: Array,
-) -> Array:
-    """Apply one chunk Gate to the selected coordinates of all active wrists."""
-
-    if vla_action.ndim != 3 or vla_action.shape[-1] not in (9, 10, 18, 20):
-        raise ValueError("learned residual Gate inference requires VLA actions [B, T, D]")
-    expected_residual = vla_action.shape
-    if residual.shape != expected_residual:
-        raise ValueError(
-            f"Expected residual shape {expected_residual}, got {residual.shape}."
-        )
-    expected_gate = (vla_action.shape[0], 1)
-    if gate_logits.shape != expected_gate:
-        raise ValueError(
-            f"Expected chunk gate logits shape {expected_gate}, got {gate_logits.shape}."
-        )
-    gate = jax.nn.sigmoid(gate_logits)[:, None, :]
-    return vla_action + gate * residual
-
-
-def infer_learned_residual_gate(
-    model: "TactileConditionedFlowDecoder",
-    vla_action: Array,
-    tactile_seq: Array,
-    episode_baseline: Array,
-    *,
-    state: Array | None = None,
-) -> tuple[Array, Array, Array]:
-    """Predict and apply a gated residual on compact action coordinates."""
-
-    residual, gate_logits = model.predict_residual_gate(
-        vla_action,
-        tactile_seq,
-        episode_baseline,
-        state=state,
-    )
-    executed = apply_learned_residual_gate(vla_action, residual, gate_logits)
-    return executed, residual, gate_logits

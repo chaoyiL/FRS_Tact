@@ -44,7 +44,7 @@ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.90
 | T3 右臂取管并插回 | `bash deploy/pi05/scripts/start_task.sh T3 pi05` | `bash deploy/pi05/scripts/start_task.sh T3 residual` |
 | T4 右臂按面包机按钮 | `bash deploy/pi05/scripts/start_task.sh T4 pi05` | `bash deploy/pi05/scripts/start_task.sh T4 residual` |
 
-省略策略名时默认选择 `residual`，如 `bash deploy/pi05/scripts/start_task.sh T3`。原版 `TR-07` 已基本弃用，后续可能移除。仅复现旧实验时显式传 `gate`，服务端同样使用 `frs`。
+省略策略名时默认选择 `residual`，如 `bash deploy/pi05/scripts/start_task.sh T3`。运行对照组 `TR-07-gate` 时将策略名换为 `gate`，服务端同样使用 `frs`。可先用 `bash deploy/pi05/scripts/start_task.sh T3 gate --check` 核对对应任务的 Gate 权重。
 
 T1 至 T4 是任务编号，`deploy.task` 是动作处理模式。四任务对应的 π0.5 权重分别为 8k、12k、10k、6k。
 

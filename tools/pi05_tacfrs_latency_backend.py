@@ -132,14 +132,10 @@ def _select_device(jax_module: Any, *, require_gpu: bool) -> Any:
 
 
 def _require_reverse_flow(metadata: Mapping[str, Any]) -> None:
-    extra = metadata.get("extra_metadata", {})
     decoder = metadata.get("decoder_config", {})
-    if (
-        extra.get("loss_mode") == "learned_residual_gated"
-        or decoder.get("output_mode", "flow") != "flow"
-    ):
+    if decoder.get("output_mode", "flow") != "flow":
         raise ValueError(
-            "This checkpoint uses learned residual inference and bypasses reverse integration; "
+            "This checkpoint does not use flow inference; "
             "the Pi0.5 + TacFRS reverse-flow benchmark requires a flow checkpoint."
         )
 

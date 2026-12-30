@@ -1,4 +1,4 @@
-"""从两路等权的 TR-07 Residual Full 生成独立的训练消融配置。"""
+"""从两路等权的 TR-07-residual Full 生成独立的训练消融配置。"""
 
 import argparse
 from pathlib import Path

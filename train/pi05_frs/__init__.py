@@ -1,5 +1,1 @@
-"""Tactile cross-attention conditioned flow matching decoder.
-
-Import concrete symbols from submodules (e.g. ``train.pi05_frs.utils.model``)
-so spawn data-loader workers can import ``window_io`` without pulling JAX/CUDA.
-"""
+"""π0.5 TacFRS 和 shared-v1 训练模块。"""

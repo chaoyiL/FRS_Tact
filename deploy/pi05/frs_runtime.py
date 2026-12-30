@@ -18,7 +18,6 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from utils.tacfrs import TRSpec
-from utils.tr_decoder import infer_learned_residual_gate
 
 from .frs_config import (
     GripperHysteresisConfig,
@@ -504,11 +503,11 @@ class FRSRuntime:
         )
         self.config = parse_frs_config(raw_config, config_path=config_path)
         if self.config.tactile_refresh != "live" and (not spec.aligned or spec.tr_variant != "full"):
-            raise ValueError("non-live tactile refresh requires TR-07 full")
+            raise ValueError("non-live tactile refresh requires TR-07-gate or TR-07-residual full")
         if self.config.tactile_keys != spec.tactile_keys:
             raise ValueError("frs.tactile_keys do not match the TacFRS arm contract")
         if self.config.hard_low_gate_bypass and not spec.supports_low_gate_bypass:
-            raise ValueError("frs.hard_low_gate_bypass requires single-arm TR-04 or tactile-conditioned TR-07")
+            raise ValueError("frs.hard_low_gate_bypass requires tactile-conditioned single-arm TR-07-gate")
         self.model, self.metadata = load_frs_checkpoint(self.config.checkpoint, spec=spec)
         self.encoder = load_tactile_encoder(self.config.tactile_encoder_checkpoint)
         encoder_config = tactile_clip_config_from_dict(self.encoder.metadata["tactile_clip_config"])
@@ -569,14 +568,7 @@ class FRSRuntime:
         )
         if self.config.hard_low_gate_bypass and self._gate_contract is None:
             raise ValueError(
-                "frs.hard_low_gate_bypass requires a single-arm TR-04 or tactile-conditioned TR-07 checkpoint"
-            )
-        learned_residual = self.spec.residual
-        if learned_residual:
-            _require_equal(
-                float(getattr(decoder, "residual_bound", float("nan"))),
-                float(extra["residual_bound"]),
-                "decoder residual_bound",
+                "frs.hard_low_gate_bypass requires a tactile-conditioned single-arm TR-07-gate checkpoint"
             )
         _require_equal(int(extra.get("history_stride", 0)), self.config.history_stride, "history_stride")
         _require_equal(
@@ -683,9 +675,6 @@ class FRSRuntime:
             raise ValueError(f"normalized FRS state must be finite with shape {expected}")
         return normalized
 
-    def _uses_learned_residual_gate(self) -> bool:
-        return self.spec.residual
-
     def _decode_action_chunk(
         self,
         x_base: Any,
@@ -715,7 +704,7 @@ class FRSRuntime:
         *,
         frozen_endpoint: Any,
         state: jax.Array | None,
-    ) -> tuple[jax.Array, jax.Array | None, jax.Array | None]:
+    ) -> jax.Array:
         if isinstance(self.spec, SharedFRSSpec):
             # Map the full native latent before TR channel selection. Grippers
             # are restored by _validated_decoded, as in the 9D TR paths.
@@ -726,38 +715,27 @@ class FRSRuntime:
                 num_steps=self.config.decode_steps,
                 solver=self.config.decode_solver,
             )
-            return decoded, None, None
+            return decoded
         indices = jnp.asarray(self.spec.indices, dtype=jnp.int32)
         endpoint = jnp.asarray(frozen_endpoint, dtype=jnp.float32)
         compact_endpoint = jnp.take(endpoint, indices, axis=-1)
         if not self.spec.uses_tactile:
             tactile = None
-        if self._uses_learned_residual_gate():
-            assert self._episode_baseline is not None
-            executed, residual, gate_logits = infer_learned_residual_gate(
-                self.model,
-                compact_endpoint,
-                tactile,
-                jnp.asarray(self._episode_baseline[None, ...], dtype=jnp.float32),
-                state=state,
-            )
-        elif not self.spec.uses_flow:
+        if not self.spec.uses_flow:
             executed = self.model.predict_direct_residual(compact_endpoint, tactile, state, None)
-            residual, gate_logits = None, None
         else:
             compact_base = jnp.take(jnp.asarray(x_base, dtype=jnp.float32), indices, axis=-1)
             kwargs = {"state": state}
             if self.spec.uses_plan_condition:
                 kwargs["plan"] = compact_endpoint
             executed = self._decode_action_chunk(compact_base, tactile, **kwargs)
-            residual, gate_logits = None, None
         if executed.shape != compact_endpoint.shape:
             raise ValueError(
                 f"TacFRS compact output must have shape {compact_endpoint.shape}, got {executed.shape}"
             )
         if self.spec.predicts_delta:
             executed = compact_endpoint + executed
-        return endpoint.at[..., indices].set(executed), residual, gate_logits
+        return endpoint.at[..., indices].set(executed)
 
     @staticmethod
     def _readonly(value: Any) -> np.ndarray:
@@ -792,7 +770,6 @@ class FRSRuntime:
         self.last_vla_normalized: np.ndarray | None = None
         self.last_frs_normalized: np.ndarray | None = None
         self.last_gate_probability: float | None = None
-        self.last_bounded_residual: np.ndarray | None = None
 
     def reset_episode(self, initial_observation: Mapping[str, Any]) -> None:
         baseline = self._readonly(self._encode_observation(initial_observation))
@@ -849,7 +826,7 @@ class FRSRuntime:
         normalized = self.policy.predict_action_chunk(observation, task, seed=seed, num_steps=sample_steps)
         x_base = self._reverse_or_vla_base(observation, task, normalized)
         state = self._normalized_state(observation)
-        decoded, _, _ = self._infer_action_chunk(
+        decoded = self._infer_action_chunk(
             x_base,
             jnp.asarray(self.history.window_tokens()[None, ...]),
             frozen_endpoint=normalized,
@@ -1021,7 +998,6 @@ class FRSRuntime:
         # 刷新消融中的 Gate 与解码器只看同一份可见触觉。
         change = tactile_change_from_tokens(self._visible_tactile[None, -1], self._episode_baseline[None, ...])
         encode_finished = time.time()
-        extra = self.metadata.get("extra_metadata")
         gate_contract = self._gate_contract
         gate_weight = None
         low_gate_bypassed = False
@@ -1037,7 +1013,6 @@ class FRSRuntime:
             )
         decode_started = time.time()
         residual_clamped = False
-        learned_residual_array: np.ndarray | None = None
         if low_gate_bypassed:
             decoded_array = np.array(self._action_vla_normalized, copy=True)
             delta = 0.0
@@ -1050,41 +1025,16 @@ class FRSRuntime:
             )
         else:
             state = self._normalized_state(observation)
-            decoded, learned_residual, learned_gate_logits = self._infer_action_chunk(
+            decoded = self._infer_action_chunk(
                 self._x_base_device,
                 tactile,
                 frozen_endpoint=self._action_vla_normalized,
                 state=state,
             )
-            if learned_residual is not None and learned_gate_logits is not None:
-                residual_array = np.asarray(
-                    jax.device_get(learned_residual), dtype=np.float32
-                )
-                learned_residual_array = residual_array
-                expected_residual = self._action_vla_normalized.shape[:-1] + (self.spec.action_dim,)
-                if (
-                    residual_array.shape != expected_residual
-                    or not np.isfinite(residual_array).all()
-                ):
-                    raise ValueError(
-                        "learned FRS residual must be finite with shape "
-                        f"{expected_residual}, got {residual_array.shape}"
-                    )
-                residual_bound = float(extra["residual_bound"])
-                if float(np.max(np.abs(residual_array))) > residual_bound + 1e-6:
-                    raise ValueError("learned FRS residual exceeded checkpoint residual_bound")
-                logits_array = np.asarray(
-                    jax.device_get(learned_gate_logits), dtype=np.float32
-                )
-                if logits_array.shape != (1, 1) or not np.isfinite(logits_array).all():
-                    raise ValueError("learned FRS Gate logits must be finite with shape (1, 1)")
-                gate_weight = _gate_weight(
-                    float(logits_array[0, 0]), tau=0.0, temperature=1.0
-                )
             decoded_array, delta, max_abs, residual_clamped = self._validated_decoded(decoded)
         decode_finished = time.time()
         selected = decoded_array[0, action_index]
-        # TR-07 的第 k 行由当前观测监督。旧请求的同列预测不参与该行的执行。
+        # 单任务模型的第 k 行由当前观测监督，旧请求的同列预测不参与执行。
         if (
             not self.spec.aligned
             and not low_gate_bypassed
@@ -1164,9 +1114,4 @@ class FRSRuntime:
         self.last_vla_normalized = self._readonly(self._action_vla_normalized)
         self.last_frs_normalized = self._readonly(decoded_array)
         self.last_gate_probability = gate_weight
-        self.last_bounded_residual = (
-            None
-            if learned_residual_array is None
-            else self._readonly(learned_residual_array)
-        )
         return result

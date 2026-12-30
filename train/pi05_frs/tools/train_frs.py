@@ -27,18 +27,13 @@ from utils.tacfrs import TRSpec
 from train.pi05_frs.utils.path_safety import validate_fresh_output_root
 from train.pi05_frs.utils.path_safety import validate_implicit_resume_root
 from train.pi05_frs.utils.path_safety import validate_output_roots
-from train.pi05_frs.utils.bimanual_schema import BIMANUAL_LOSS_MODE
 from train.pi05_frs.utils.bimanual_schema import validate_bimanual_action_dim
-from train.pi05_frs.utils.bimanual_schema import validate_bimanual_tactile_keys
-from train.pi05_frs.utils.objective_schema import COMPOSITE_GATED_LOSS_MODE
-from train.pi05_frs.utils.objective_schema import LEARNED_RESIDUAL_GATED_LOSS_MODE
 from train.pi05_frs.utils.objective_schema import live_supervision
 
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = TRAIN_ROOT.parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "tacfrs.yaml"
-train_decoder: Any = None
 
 LEROBOT_V3_DEFAULT_FEATURES = {
     "timestamp": {"dtype": "float32", "shape": (1,), "names": None},
@@ -137,40 +132,14 @@ TRAINING_KEYS = {
     "output",
     "tactile_window_divisor",
     "history_stride",
-    "loss_mode",
-    "composite_fm_target",
-    "composite_decode_target",
-    "loss_action_dim",
-    "supervision_mode",
     "save_training_raw",
     "gate_tau",
     "gate_temperature",
-    "gate_lambda",
     "aux_decode_weight",
     "aux_decode_steps",
     "aux_decode_solver",
-    "low_gate_safety_weight",
-    "low_gate_safety_margin",
-    "low_gate_regression_margin",
-    "oracle_safe_mse_threshold",
-    "oracle_repair_mse_threshold",
-    "gate_classification_weight",
-    "residual_loss_weight",
-    "execute_loss_weight",
-    "preserve_loss_weight",
-    "residual_bound",
     "rank_low_gate_threshold",
     "rank_high_gate_threshold",
-    "rank_weight",
-    "rank_margin",
-    "repair_weight",
-    "repair_margin",
-    "best_max_low_gate_unsafe_frac",
-    "best_min_high_gate_gain",
-    "best_min_high_gate_rank_satisfied_frac",
-    "best_min_high_gate_repair_satisfied_frac",
-    "best_max_high_gate_harm_p95",
-    "best_max_low_gate_regression_frac",
     "model_dim",
     "depth",
     "num_heads",
@@ -187,7 +156,6 @@ TRAINING_KEYS = {
     "validation_steps",
     "eval_every",
     "seed",
-    "write_plots",
     "resume",
     "resume_from",
 }
@@ -937,21 +905,11 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
     spec = None
     if any(key in config for key in ("tr_version", "num_arms", "output_dim_per_arm")):
         spec = TRSpec.from_config(config)
-        legacy_keys = {
-            "loss_mode", "loss_action_dim", "supervision_mode", "gate_lambda",
-            "composite_fm_target", "composite_decode_target", "low_gate_regression_margin",
-            "write_plots",
-        }
-        conflicts = sorted(k for k in training if k in legacy_keys or k.startswith("best_"))
-        if conflicts:
-            raise ValueError(f"新版 TacFRS 不接受旧训练参数 {conflicts}")
         if model.get("state_action_profile") != spec.profile or model.get("state_conditioning") is not True:
             raise ValueError("num_arms 与 model.state_action_profile 必须一致，且需开启 state_conditioning")
         if model.get("tactile_keys") != list(spec.tactile_keys):
             raise ValueError("触觉通道顺序与 num_arms 不匹配，源字段差异请用 rename_map")
-        if not spec.aligned and "sampled_step_weight" in training:
-            raise ValueError("sampled_step_weight 仅适用于 TR-07 和 TR-07-residual")
-        if spec.aligned and "sampled_step_weight" in training:
+        if "sampled_step_weight" in training:
             weight = _number(training, "sampled_step_weight", prefix="frs_training.", default=0.5)
             if not (0 < weight < 1 or (spec.predicts_delta and weight == 1)):
                 interval = "(0, 1]" if spec.predicts_delta else "(0, 1)"
@@ -959,50 +917,7 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
     if _boolean(training, "bf16", prefix="frs_training.", default=False) and spec is None:
         raise ValueError("frs_training.bf16 仅用于单任务 TacFRS 训练")
     live_supervision(spec, training)
-    loss_mode = training.get("loss_mode", "gt")
-    from train.pi05_frs.utils.objective_schema import validate_uniform_objective
-    validate_uniform_objective(
-        training.get("loss_action_dim"), training.get("supervision_mode"),
-        **{key: training.get(key, 0.0) for key in
-           ("low_gate_safety_weight", "rank_weight", "repair_weight")},
-    )
-    if training.get("loss_action_dim") is not None:
-        if loss_mode != COMPOSITE_GATED_LOSS_MODE:
-            raise ValueError("uniform supervision requires composite_gated")
-        if any(key in training for key in ("composite_fm_target", "composite_decode_target")):
-            raise ValueError("use supervision_mode only; independent FM/decode switches are forbidden")
-    fm_target = training.get("composite_fm_target", "gated")
-    if fm_target not in ("gated", "gt"):
-        raise ValueError("config.frs_training.composite_fm_target must be gated or gt")
-    if fm_target != "gated" and loss_mode != COMPOSITE_GATED_LOSS_MODE:
-        raise ValueError("composite_fm_target=gt requires composite_gated")
-    decode_target = training.get("composite_decode_target", "gated")
-    if decode_target not in ("gated", "gt"):
-        raise ValueError("config.frs_training.composite_decode_target must be gated or gt")
-    if decode_target == "gt" and fm_target != "gt":
-        raise ValueError("composite_decode_target=gt requires composite_fm_target=gt")
     _boolean(training, "save_training_raw", prefix="frs_training.", default=False)
-    if loss_mode not in (
-        "gt",
-        "predicted",
-        "gated",
-        COMPOSITE_GATED_LOSS_MODE,
-        LEARNED_RESIDUAL_GATED_LOSS_MODE,
-        BIMANUAL_LOSS_MODE,
-    ):
-        raise ValueError("config.frs_training.loss_mode is invalid")
-    if (
-        loss_mode
-        in (
-            COMPOSITE_GATED_LOSS_MODE,
-            LEARNED_RESIDUAL_GATED_LOSS_MODE,
-            BIMANUAL_LOSS_MODE,
-        )
-        and "gate_lambda" in training
-    ):
-        raise ValueError(
-            f"config.frs_training.gate_lambda is not supported for {loss_mode}"
-        )
 
     sanitized_cache_dirs = [
         source_cache_dir(str(action_cache.get("root", "")), str(source["repo_id"]))
@@ -1039,7 +954,6 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
         )
     _boolean(model, "state_conditioning", prefix="model.", default=False)
     _boolean(norm_stats, "use_quantile_norm", prefix="norm_stats.", default=True)
-    _boolean(training, "write_plots", prefix="frs_training.", default=True)
     _boolean(training, "resume", prefix="frs_training.", default=False)
 
     tactile_keys = model.get("tactile_keys")
@@ -1047,8 +961,6 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
         raise ValueError("config.model.tactile_keys must be a non-empty list")
     for index, key in enumerate(tactile_keys):
         _nonempty_string(key, f"model.tactile_keys[{index}]")
-    if loss_mode == BIMANUAL_LOSS_MODE:
-        validate_bimanual_tactile_keys(tactile_keys)
     camera_map = _string_mapping(model.get("camera_map"), "model.camera_map", nonempty=True)
     allowed_cameras = {"base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb"}
     unknown_cameras = set(camera_map) - allowed_cameras
@@ -1163,7 +1075,7 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
         ("action_horizon", 50),
         )
     }
-    if loss_mode == BIMANUAL_LOSS_MODE or (spec is not None and spec.num_arms == 2):
+    if spec is not None and spec.num_arms == 2:
         validate_bimanual_action_dim(
             model_integers["action_dim"], field_name="config.model.action_dim"
         )
@@ -1239,30 +1151,9 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
     numeric_defaults = {
         "gate_tau": 0.5,
         "gate_temperature": 0.1,
-        "gate_lambda": 1.0,
         "aux_decode_weight": 1.0,
-        "low_gate_safety_weight": 0.0,
-        "low_gate_safety_margin": 0.03,
-        "low_gate_regression_margin": 0.005,
-        "oracle_safe_mse_threshold": 0.01,
-        "oracle_repair_mse_threshold": 0.03,
-        "gate_classification_weight": 1.0,
-        "residual_loss_weight": 1.0,
-        "execute_loss_weight": 4.0,
-        "preserve_loss_weight": 4.0,
-        "residual_bound": 0.25,
         "rank_low_gate_threshold": 0.3,
         "rank_high_gate_threshold": 0.7,
-        "rank_weight": 0.0,
-        "rank_margin": 0.0,
-        "repair_weight": 0.0,
-        "repair_margin": 0.0,
-        "best_max_low_gate_unsafe_frac": 0.1,
-        "best_min_high_gate_gain": 0.0,
-        "best_min_high_gate_rank_satisfied_frac": 0.8,
-        "best_min_high_gate_repair_satisfied_frac": 0.8,
-        "best_max_high_gate_harm_p95": 0.03,
-        "best_max_low_gate_regression_frac": 0.05,
         "learning_rate": 3e-4,
         "weight_decay": 1e-4,
         "grad_clip_norm": 1.0,
@@ -1278,50 +1169,15 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
         raise ValueError("config.frs_training.gate_temperature must be positive")
     if numbers["learning_rate"] <= 0.0 or numbers["grad_clip_norm"] <= 0.0:
         raise ValueError("config.frs_training learning_rate and grad_clip_norm must be positive")
-    if numbers["residual_bound"] <= 0.0:
-        raise ValueError("config.frs_training.residual_bound must be positive")
-    for key in (
-        "gate_lambda",
-        "aux_decode_weight",
-        "low_gate_safety_weight",
-        "low_gate_safety_margin",
-        "low_gate_regression_margin",
-        "oracle_safe_mse_threshold",
-        "oracle_repair_mse_threshold",
-        "gate_classification_weight",
-        "residual_loss_weight",
-        "execute_loss_weight",
-        "preserve_loss_weight",
-        "rank_weight",
-        "rank_margin",
-        "repair_weight",
-        "repair_margin",
-        "best_max_high_gate_harm_p95",
-        "weight_decay",
-    ):
+    for key in ("aux_decode_weight", "weight_decay"):
         if numbers[key] < 0.0:
             raise ValueError(f"config.frs_training.{key} must be non-negative")
     low = numbers["rank_low_gate_threshold"]
     high = numbers["rank_high_gate_threshold"]
     if not 0.0 <= low < high <= 1.0:
         raise ValueError("config.frs_training gate thresholds must satisfy 0 <= low < high <= 1")
-    if not (
-        0.0
-        <= numbers["oracle_safe_mse_threshold"]
-        < numbers["oracle_repair_mse_threshold"]
-    ):
-        raise ValueError(
-            "config.frs_training oracle thresholds must satisfy 0 <= safe < repair"
-        )
-    for key in (
-        "best_max_low_gate_unsafe_frac",
-        "best_min_high_gate_rank_satisfied_frac",
-        "best_min_high_gate_repair_satisfied_frac",
-        "best_max_low_gate_regression_frac",
-        "min_lr_ratio",
-    ):
-        if not 0.0 <= numbers[key] <= 1.0:
-            raise ValueError(f"config.frs_training.{key} must be in [0, 1]")
+    if not 0.0 <= numbers["min_lr_ratio"] <= 1.0:
+        raise ValueError("config.frs_training.min_lr_ratio must be in [0, 1]")
     if training.get("resume_from") not in (None, ""):
         _nonempty_string(training["resume_from"], "frs_training.resume_from")
     if training.get("aux_decode_solver", "fireflow") not in ("euler", "fireflow"):
@@ -1455,152 +1311,19 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
     return config
 
 
-def _positive_int(config: Mapping[str, Any], key: str, default: int) -> int:
-    return _integer(config, key, prefix="frs_training.", default=default)
-
-
-def train_from_config(config: Mapping[str, Any], *, ablation: bool = False, evaluate: bool = False, tactile_refresh: str = "live") -> None:
-    """历史单臂配方需显式启用 ablation，单任务版本直接按配置训练或评估。"""
+def train_from_config(config: Mapping[str, Any], *, evaluate: bool = False, tactile_refresh: str = "live") -> None:
+    """按 TR-07 配置训练或离线评估。"""
     if "tr_version" not in config:
-        if not ablation or config["frs_training"].get("loss_mode") != COMPOSITE_GATED_LOSS_MODE or evaluate:
-            raise ValueError("主链路需使用 configs/tacfrs.yaml 的 train 段")
-        validate_config(config, check_paths=True)
-        _train_historical_ablation(config)
-        return
-
+        raise ValueError("单任务训练需要包含 train 段的配置")
     spec = TRSpec.from_config(config)
-    if ablation:
-        raise ValueError("--ablation 仅用于历史单臂消融")
     if tactile_refresh not in ("live", "frozen", "every_6"):
         raise ValueError("非法触觉刷新模式")
-    if tactile_refresh != "live" and (not evaluate or not spec.aligned or spec.tr_variant != "full"):
-        raise ValueError("非实时触觉刷新仅用于两版 TR-07 Full 离线评估")
+    if tactile_refresh != "live" and (not evaluate or spec.tr_variant != "full"):
+        raise ValueError("非实时触觉刷新仅用于 TR-07 系列 Full 离线评估")
     validate_config(config, check_paths=not evaluate)
     from train.pi05_frs.training import train_or_evaluate
 
     train_or_evaluate(config, spec, evaluate=evaluate, tactile_refresh=tactile_refresh)
-
-
-def _train_historical_ablation(config: Mapping[str, Any]) -> None:
-    # Keep the validation-only path free of JAX/model imports.
-    decoder = train_decoder
-    if decoder is None:
-        from train.pi05_frs.train import train_decoder as decoder
-
-    datasets = config["datasets"]
-    action_cache = config["action_cache"]
-    tactile_cache = config["tactile_embedding_cache"]
-    model = config["model"]
-    training = config["frs_training"]
-    dataset_sources = resolved_dataset_sources(datasets)
-    encoder_dir = resolve_local_path(str(model["tactile_encoder_path"]))
-    if not encoder_dir.is_dir():
-        raise FileNotFoundError(f"tactile encoder does not exist: {encoder_dir}")
-    cache_dirs = [source_cache_dir(action_cache["root"], str(source["repo_id"])) for source in datasets]
-    missing = [path for path in cache_dirs if not (path / "manifest.json").is_file()]
-    if missing:
-        raise FileNotFoundError(f"action caches are missing: {missing}")
-
-    decoder(
-        cache_dir=None,
-        tactile_encoder_dir=encoder_dir,
-        output_dir=resolve_local_path(str(training["output"])),
-        dataset_repo_id=None,
-        dataset_root=None,
-        tactile_window_divisor=_positive_int(training, "tactile_window_divisor", 1),
-        history_stride=_positive_int(training, "history_stride", 3),
-        loss_mode=str(training.get("loss_mode", "gated")),
-        composite_fm_target=str(training.get("composite_fm_target", "gated")),
-        composite_decode_target=str(training.get("composite_decode_target", "gated")),
-        loss_action_dim=training.get("loss_action_dim"),
-        supervision_mode=training.get("supervision_mode"),
-        save_training_raw=_boolean(training, "save_training_raw", prefix="frs_training.", default=False),
-        gate_tau=float(training.get("gate_tau", 0.5)),
-        gate_temperature=float(training.get("gate_temperature", 0.1)),
-        gate_lambda=(
-            0.0
-            if training.get("loss_mode", "gated")
-            in (
-                COMPOSITE_GATED_LOSS_MODE,
-                LEARNED_RESIDUAL_GATED_LOSS_MODE,
-                BIMANUAL_LOSS_MODE,
-            )
-            else float(training.get("gate_lambda", 1.0))
-        ),
-        aux_decode_weight=float(training.get("aux_decode_weight", 1.0)),
-        aux_decode_steps=_positive_int(training, "aux_decode_steps", 10),
-        aux_decode_solver=str(training.get("aux_decode_solver", "fireflow")),
-        low_gate_safety_weight=float(training.get("low_gate_safety_weight", 0.0)),
-        low_gate_safety_margin=float(training.get("low_gate_safety_margin", 0.03)),
-        low_gate_regression_margin=float(
-            training.get("low_gate_regression_margin", 0.005)
-        ),
-        oracle_safe_mse_threshold=float(
-            training.get("oracle_safe_mse_threshold", 0.01)
-        ),
-        oracle_repair_mse_threshold=float(
-            training.get("oracle_repair_mse_threshold", 0.03)
-        ),
-        gate_classification_weight=float(
-            training.get("gate_classification_weight", 1.0)
-        ),
-        residual_loss_weight=float(training.get("residual_loss_weight", 1.0)),
-        execute_loss_weight=float(training.get("execute_loss_weight", 4.0)),
-        preserve_loss_weight=float(training.get("preserve_loss_weight", 4.0)),
-        residual_bound=float(training.get("residual_bound", 0.25)),
-        rank_weight=float(training.get("rank_weight", 0.0)),
-        rank_margin=float(training.get("rank_margin", 0.0)),
-        repair_weight=float(training.get("repair_weight", 0.0)),
-        repair_margin=float(training.get("repair_margin", 0.0)),
-        low_gate_threshold=float(training.get("rank_low_gate_threshold", 0.3)),
-        high_gate_threshold=float(training.get("rank_high_gate_threshold", 0.7)),
-        state_conditioning=model.get("state_conditioning", False),
-        state_dropout_rate=float(model.get("state_dropout_rate", 0.0)),
-        best_max_low_gate_unsafe_frac=float(training.get("best_max_low_gate_unsafe_frac", 0.1)),
-        best_min_high_gate_gain=float(training.get("best_min_high_gate_gain", 0.0)),
-        best_min_high_gate_rank_satisfied_frac=float(training.get("best_min_high_gate_rank_satisfied_frac", 0.8)),
-        best_min_high_gate_repair_satisfied_frac=float(
-            training.get("best_min_high_gate_repair_satisfied_frac", 0.8)
-        ),
-        best_max_high_gate_harm_p95=float(
-            training.get("best_max_high_gate_harm_p95", 0.03)
-        ),
-        best_max_low_gate_regression_frac=float(
-            training.get("best_max_low_gate_regression_frac", 0.05)
-        ),
-        model_dim=_positive_int(training, "model_dim", 256),
-        depth=_positive_int(training, "depth", 6),
-        num_heads=_positive_int(training, "num_heads", 4),
-        mlp_ratio=_positive_int(training, "mlp_ratio", 4),
-        learning_rate=float(training.get("learning_rate", 3e-4)),
-        weight_decay=float(training.get("weight_decay", 1e-4)),
-        grad_clip_norm=float(training.get("grad_clip_norm", 1.0)),
-        warmup_epochs=int(training.get("warmup_epochs", 5)),
-        lr_reference_dim=int(training.get("lr_reference_dim", 256)),
-        min_learning_rate_ratio=float(training.get("min_lr_ratio", 0.1)),
-        cosine_decay=training.get("lr_schedule", "cosine") == "cosine",
-        batch_size=_positive_int(training, "batch_size", 64),
-        epochs=_positive_int(training, "epochs", 300),
-        validation_steps=_positive_int(training, "validation_steps", 10),
-        eval_every=_positive_int(training, "eval_every", 5),
-        seed=int(training.get("seed", 42)),
-        write_plots=training.get("write_plots", True),
-        num_workers=0,
-        prefetch_batches=1,
-        load_threads=1,
-        pipeline_prefetch=1,
-        image_cache_size=0,
-        encode_batch_size=1,
-        resume=training.get("resume", False),
-        resume_from=(None if training.get("resume_from") in (None, "") else resolve_local_path(str(training["resume_from"]))),
-        cache_dirs=cache_dirs,
-        dataset_sources=dataset_sources,
-        tactile_embedding_cache_root=resolve_local_path(str(tactile_cache["root"])),
-        tactile_keys=tuple(str(key) for key in model["tactile_keys"]),
-        tactile_embedding_dim=int(model.get("tactile_embedding_dim", 512)),
-        tactile_image_size=int(model.get("tactile_image_size", 224)),
-        tactile_num_tokens=int(model.get("tactile_num_tokens", 4)),
-    )
 
 
 def main() -> None:
@@ -1611,17 +1334,13 @@ def main() -> None:
     mode.add_argument("--check-schema", action="store_true", help="仅校验训练配置，无需 GPU 或数据")
     mode.add_argument("--evaluate", action="store_true", help="读取 output/best 并离线评估")
     parser.add_argument("--eval-tactile-refresh", choices=("live", "frozen", "every_6"), default=None)
-    parser.add_argument("--ablation", action="store_true", help="使用历史单臂消融配方")
     parser.add_argument("--print-output", action="store_true")
     args = parser.parse_args()
     if args.eval_tactile_refresh is not None and not args.evaluate:
         parser.error("--eval-tactile-refresh 仅与 --evaluate 合用")
     config = load_config(args.config)
-    if "tr_version" in config:
-        if args.ablation:
-            parser.error("--ablation 仅用于历史单臂消融")
-    elif not args.ablation or config.get("frs_training", {}).get("loss_mode") != COMPOSITE_GATED_LOSS_MODE:
-        parser.error("请使用包含 train 段的 configs/tacfrs.yaml，历史消融需显式启用 --ablation")
+    if "tr_version" not in config:
+        parser.error("请使用包含 train 段的 TacFRS 配置")
     if args.check_schema:
         validate_config(config, check_paths=False)
         print(f"训练配置校验通过 {args.config}")
@@ -1636,7 +1355,7 @@ def main() -> None:
         return
     if args.print_output:
         parser.error("--print-output requires --check")
-    train_from_config(config, ablation=args.ablation, evaluate=args.evaluate, tactile_refresh=args.eval_tactile_refresh or "live")
+    train_from_config(config, evaluate=args.evaluate, tactile_refresh=args.eval_tactile_refresh or "live")
 
 
 if __name__ == "__main__":

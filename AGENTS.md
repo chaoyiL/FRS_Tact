@@ -4,7 +4,7 @@
 
 ## π0.5 TacFRS 主链路
 
-**单任务 TacFRS 的主链路是 `TR-07-residual`。** 新功能、训练、评估、消融和部署默认使用残差版。四任务启动器的 `residual` 对应此版本。原版 `TR-07`（`gate`）已基本弃用，后续可能移除，仅在明确要求复现旧实验或做对照时选用。
+**单任务 TacFRS 的主链路是 `TR-07-residual`。** 新功能、训练、评估、消融和部署默认使用残差版。四任务启动器的 `residual` 对应此版本。`TR-07-gate`（`gate`）是残差版的对照组，仅在明确要求复现旧实验或做对照时选用。
 
 训练版本看[统一配置](configs/tacfrs.yaml)的 `train.tr_version`，部署版本看[四任务启动器](deploy/pi05/run_task.py)选择的策略。服务端 `--mode frs` 只指定通信模式。切换版本时分开训练输出目录，并核对权重的 `tr_version`、`tr_variant` 和 `loss_mode`。历史残差权重的识别见[训练说明](train/pi05_frs/README.md#两版-tr-07-的目标和时间对齐)。
 

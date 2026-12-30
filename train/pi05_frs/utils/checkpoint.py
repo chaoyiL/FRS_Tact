@@ -397,7 +397,7 @@ def save_checkpoint(
 
 def load_checkpoint(directory: pathlib.Path) -> tuple[TactileConditionedFlowDecoder, dict[str, Any]]:
     snapshot, metadata = _load_metadata(directory)
-    config = DecoderConfig(**metadata["decoder_config"])
+    config = DecoderConfig.from_checkpoint(metadata["decoder_config"])
     model = TactileConditionedFlowDecoder(config, rngs=nnx.Rngs(0))
     state, full_template = _full_parameter_state(model)
     ordered_full = sorted(full_template.items(), key=lambda item: _path_name(item[0]))

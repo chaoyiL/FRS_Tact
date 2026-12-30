@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import copy
-import dataclasses
 import json
 import math
 import os
@@ -32,7 +31,7 @@ from train.pi05_frs.utils.tactile_gate import (
 )
 from train.pi05_frs.utils.tr_loss import make_train_step, sampled_step_weight
 from utils.tacfrs import TRSpec, checkpoint_extra
-from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder, infer_learned_residual_gate
+from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
 
 def _conditions(config, spec):
@@ -82,20 +81,18 @@ def _conditions(config, spec):
         ),
         history_stride=hp.get("history_stride", 3), embedding_dim=model.get("tactile_embedding_dim", 512),
         image_size=model.get("tactile_image_size", 224),
-        build_episode_baselines=spec.uses_tactile_gate or spec.residual,
+        build_episode_baselines=spec.uses_tactile_gate,
     )
 
 
 def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoch=0, tactile_refresh="live"):
-    """验证用固定的 k。TR-07 训练每次访问重新抽 k，起点索引始终指向同一 A、Z 和 GT。"""
+    """验证用固定的 k。TR-07 系列训练每次访问重新抽 k，起点索引始终指向同一 A、Z 和 GT。"""
     pairs = data.pairs
     horizon = pairs.manifest["action_horizon"]
     use_start = not validation and sampled_step_weight(spec, hp) < 1
     for ix, z, a, gt, state in pairs.batches_for_indices(indices, batch_size=hp.get("batch_size", 64)):
         batch = {"vla": a[..., spec.indices], "gt": gt[..., spec.indices]}
-        if not spec.residual and not spec.aligned:
-            batch["z"] = z[..., spec.indices]
-        if spec.aligned and spec.uses_flow:
+        if spec.uses_flow:
             if spec.tr_variant == "random_action_cond":
                 sources, _ = pairs.source_and_local_indices(ix)
                 episodes = pairs.metadata_values(ix, "episode_index")
@@ -111,15 +108,12 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoc
                 batch["flow_base"] = batch["vla"]
             else:
                 batch["flow_base"] = z[..., spec.indices]
-        if validation or spec.aligned:
-            k = rng.integers(0, horizon, len(ix), dtype=np.int32)
-            tactile_k = k if tactile_refresh == "live" else (
-                np.zeros_like(k) if tactile_refresh == "frozen" else (k // 6) * 6
-            )
-            live_t, live_s = data.aligned_conditions(ix, k, tactile_offsets=tactile_k)
-            batch.update(k=k, live_tactile=live_t, live_state=live_s)
-        if spec.residual:
-            batch["baseline"] = data.baseline_tokens_for_cache_indices(ix)
+        k = rng.integers(0, horizon, len(ix), dtype=np.int32)
+        tactile_k = k if tactile_refresh == "live" else (
+            np.zeros_like(k) if tactile_refresh == "frozen" else (k // 6) * 6
+        )
+        live_t, live_s = data.aligned_conditions(ix, k, tactile_offsets=tactile_k)
+        batch.update(k=k, live_tactile=live_t, live_state=live_s)
         if use_start:
             tactile = data.encode_cache_indices(ix)
             batch.update(state=state, tactile=tactile)
@@ -136,10 +130,7 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoc
                     )
 
                 batch["gate"] = gates(np.asarray(tactile[:, -1]))
-                if spec.aligned:
-                    batch["live_gate"] = gates(live_t[:, -1])
-                elif len(pairs.sources) > 1:
-                    batch["source"] = pairs.source_and_local_indices(ix)[0]
+                batch["live_gate"] = gates(live_t[:, -1])
         yield ix, batch
 
 
@@ -148,28 +139,23 @@ def _make_validator(data, indices, spec, hp, *, tactile_refresh="live"):
     def decode(graphdef, model_state, batch):
         model = nnx.merge(graphdef, model_state)
         tactile, state = (batch["live_tactile"] if spec.uses_tactile else None), batch["live_state"]
-        if spec.residual:
-            actions, _, _ = infer_learned_residual_gate(
-                model, batch["vla"], tactile, batch["baseline"], state=state,
-            )
+        if not spec.uses_flow:
+            actions = model.predict_direct_residual(batch["vla"], tactile, state, None)
         else:
-            if spec.aligned and not spec.uses_flow:
-                actions = model.predict_direct_residual(batch["vla"], tactile, state, None)
-            else:
-                base = batch["flow_base"] if spec.aligned else batch["z"]
-                plan_args = {"plan": batch["vla"]} if spec.uses_plan_condition else {}
-                actions = flow.decode_actions(
-                    model, base, tactile, state=state, num_steps=hp.get("validation_steps", 10),
-                    solver=hp.get("aux_decode_solver", "fireflow"), **plan_args,
-                )
-            if spec.predicts_delta:
-                actions = batch["vla"] + actions
+            plan_args = {"plan": batch["vla"]} if spec.uses_plan_condition else {}
+            actions = flow.decode_actions(
+                model, batch["flow_base"], tactile, state=state, num_steps=hp.get("validation_steps", 10),
+                solver=hp.get("aux_decode_solver", "fireflow"), **plan_args,
+            )
+        if spec.predicts_delta:
+            actions = batch["vla"] + actions
         return actions[jax.numpy.arange(actions.shape[0]), batch["k"]]
 
     def validate(model):
         # 固定独立随机流，让每轮以及不同模型评估同一批 (t, k)。
         rng = np.random.default_rng([hp.get("seed", 42), 0])
         graphdef, model_state = nnx.split(model)
+        # 先提交下一批再取回上一批，保留原抽样顺序和 CPU 的 FP64 汇总。
         pending = deque()
         errors = []
 
@@ -352,53 +338,55 @@ def _metadata(config, data, spec):
             "frs_training": {k: v for k, v in hp.items() if k not in ("resume", "resume_from", "output")},
         },
     }
-    if spec.aligned:
-        extra.update(
-            live_supervision=live_supervision(spec, hp),
-            initial_state={"full": "reverse", "action_init": "action", "direct_residual": "none",
-                           "state_only": "reverse", "random_action_cond": "independent_normal"}[spec.tr_variant],
-            uses_reverse=spec.uses_reverse, uses_flow=spec.uses_flow,
-            output_target=spec.output_target, condition_mode=spec.condition_mode,
-            noise_seed_strategy="seed_epoch_source_episode_frame" if spec.uses_plan_condition else None,
-        )
-        if spec.uses_flow:
-            extra["aux_decode_weight"] = hp.get("aux_decode_weight", 4.0)
+    extra.update(
+        live_supervision=live_supervision(spec, hp),
+        initial_state={"full": "reverse", "action_init": "action", "direct_residual": "none",
+                       "state_only": "reverse", "random_action_cond": "independent_normal"}[spec.tr_variant],
+        uses_reverse=spec.uses_reverse, uses_flow=spec.uses_flow,
+        output_target=spec.output_target, condition_mode=spec.condition_mode,
+        noise_seed_strategy="seed_epoch_source_episode_frame" if spec.uses_plan_condition else None,
+    )
+    if spec.uses_flow:
+        extra["aux_decode_weight"] = hp.get("aux_decode_weight", 4.0)
     if not spec.predicts_delta:
         extra.update(
             gate_tau=hp.get("gate_tau", 0.5),
             gate_temperature=hp.get("gate_temperature", 0.1),
             low_gate_threshold=hp.get("rank_low_gate_threshold", 0.3),
             high_gate_threshold=hp.get("rank_high_gate_threshold", 0.7),
-            residual_bound=hp.get("residual_bound", 0.25),
-            oracle_safe_mse_threshold=hp.get("oracle_safe_mse_threshold", 0.01),
-            oracle_repair_mse_threshold=hp.get("oracle_repair_mse_threshold", 0.03),
         )
     return extra
 
 
 def _matches_checkpoint(saved, cfg, extra, spec, *, evaluate=False):
     """旧 Full 在已通过语义与参数校验后补齐新引入的默认元数据。"""
-    decoder = copy.deepcopy(saved["decoder_config"])
+    decoder = DecoderConfig.from_checkpoint(saved["decoder_config"])
     metadata = copy.deepcopy(checkpoint_extra(saved["extra_metadata"]))
     extra = copy.deepcopy(extra)
     for item in (metadata, extra):
         hp = item.get("training_configuration", {}).get("frs_training", {})
         # 精度只作用于训练计算，断点保留 FP32 权重和优化器，允许在轮次边界切换。
-        hp.pop("bf16", None)
-        if spec.aligned:
-            # 旧快照均为行监督，端点系数仅保存在训练配置中。
-            item.setdefault("live_supervision", "row")
-            hp.setdefault("live_supervision", "row")
-            if spec.uses_flow:
-                hp.setdefault("aux_decode_weight", 4.0)
-                item.setdefault("aux_decode_weight", hp["aux_decode_weight"])
-            if spec.predicts_delta:
-                # 顶层记录实际权重。续训必须相同，离线验证始终只取实时行。
-                hp.pop("sampled_step_weight", None)
-                if evaluate:
-                    item.pop("sampled_step_weight", None)
+        # 历史单任务配置中的旧损失参数从未用于 TR-07 系列。
+        for key in (
+            "bf16", "low_gate_safety_weight", "low_gate_safety_margin", "rank_weight",
+            "rank_margin", "repair_weight", "repair_margin", "residual_bound",
+            "oracle_safe_mse_threshold", "oracle_repair_mse_threshold",
+        ):
+            hp.pop(key, None)
+        for key in ("residual_bound", "oracle_safe_mse_threshold", "oracle_repair_mse_threshold"):
+            item.pop(key, None)
+        # 旧快照均为行监督，端点系数仅保存在训练配置中。
+        item.setdefault("live_supervision", "row")
+        hp.setdefault("live_supervision", "row")
+        if spec.uses_flow:
+            hp.setdefault("aux_decode_weight", 4.0)
+            item.setdefault("aux_decode_weight", hp["aux_decode_weight"])
+        if spec.predicts_delta:
+            # 顶层记录实际权重。续训必须相同，离线验证始终只取实时行。
+            hp.pop("sampled_step_weight", None)
+            if evaluate:
+                item.pop("sampled_step_weight", None)
     if spec.tr_variant == "full":
-        decoder.setdefault("condition_mode", "tactile_state")
         metadata.setdefault("tr_variant", "full")
         nested = metadata.get("training_configuration")
         expected_nested = extra.get("training_configuration")
@@ -408,7 +396,7 @@ def _matches_checkpoint(saved, cfg, extra, spec, *, evaluate=False):
         for key in ("initial_state", "uses_reverse", "uses_flow", "output_target", "condition_mode", "noise_seed_strategy"):
             if key in extra:
                 metadata.setdefault(key, extra[key])
-    return decoder == dataclasses.asdict(cfg) and metadata == extra
+    return decoder == cfg and metadata == extra
 
 
 def train_or_evaluate(config: Mapping[str, Any], spec: TRSpec, *, evaluate: bool = False, tactile_refresh: str = "live") -> None:
@@ -436,7 +424,6 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
         num_heads=hp.get("num_heads", 4), mlp_ratio=hp.get("mlp_ratio", 4),
         state_conditioning=True, state_dim=spec.state_dim, num_tactile_tokens=2 * spec.num_arms,
         output_mode=spec.output_mode, condition_mode=spec.condition_mode,
-        residual_bound=extra["residual_bound"] if spec.residual else 0.5,
     )
     validate = _make_validator(data, val, spec, hp, tactile_refresh=tactile_refresh)
     start, best = 1, math.inf

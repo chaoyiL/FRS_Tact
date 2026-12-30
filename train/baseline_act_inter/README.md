@@ -1,6 +1,6 @@
 # Pi0.5 action-origin Flow baseline
 
-本项目复刻 Pi0.5 TacFRS **Flow** 修正网络，以冻结 VLA 输出的归一化动作作为 Flow 的 `t=0` 起点。唯一的起点差异是省略 TacFRS 对 VLA 动作的反向积分；不使用 structured noise，不使用 v3 learned-residual Gate 网络。
+本项目复刻 Pi0.5 TacFRS **Flow** 修正网络，以冻结 VLA 输出的归一化动作作为 Flow 的 `t=0` 起点，省略 TacFRS 对 VLA 动作的反向积分，不使用 structured noise。
 
 网络为独立的 PyTorch 实现，保持本项目与训练／部署主实验运行时隔离。数值对照测试使用相同权重检查其与 `train/pi05_frs/utils/model.py` 的速度预测和 FireFlow 解码结果。
 
