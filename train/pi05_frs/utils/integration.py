@@ -37,8 +37,9 @@ def fireflow_integrate_velocity(
     *,
     num_steps: int,
     return_nfe: bool = False,
+    unroll: int = 1,
 ) -> jax.Array | tuple[jax.Array, jax.Array]:
-    """Integrate dx/dt=velocity_fn(x,t) from t=0 to t=1 with FireFlow modified midpoint."""
+    """FireFlow modified midpoint. unroll 只控制循环展开，不改变积分步数。"""
     if num_steps <= 0:
         raise ValueError(f"num_steps must be positive, got {num_steps}.")
     x = jnp.asarray(x, dtype=jnp.float32)
@@ -71,6 +72,7 @@ def fireflow_integrate_velocity(
             body,
             (x, v_mid_prev, nfe),
             jnp.arange(1, num_steps, dtype=jnp.int32),
+            unroll=unroll,
         )
     if return_nfe:
         return x, nfe

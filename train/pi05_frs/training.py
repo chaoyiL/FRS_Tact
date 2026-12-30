@@ -7,11 +7,15 @@ import copy
 import dataclasses
 import json
 import math
+import os
+from collections import deque
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 
@@ -22,6 +26,7 @@ from train.pi05_frs.tools.train_frs import (
 from train.pi05_frs.utils import checkpoint, model as flow
 from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches, resolve_tactile_window
 from train.pi05_frs.utils.objective_schema import live_supervision
+from train.pi05_frs.utils.resident import ResidentInputs
 from train.pi05_frs.utils.tactile_gate import (
     gate_weights_from_change, tactile_change_from_tokens, tactile_change_per_wrist_from_tokens,
 )
@@ -139,8 +144,9 @@ def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoc
 
 
 def _make_validator(data, indices, spec, hp, *, tactile_refresh="live"):
-    @nnx.jit
-    def decode(model, batch):
+    @partial(jax.jit, static_argnums=0)
+    def decode(graphdef, model_state, batch):
+        model = nnx.merge(graphdef, model_state)
         tactile, state = (batch["live_tactile"] if spec.uses_tactile else None), batch["live_state"]
         if spec.residual:
             actions, _, _ = infer_learned_residual_gate(
@@ -163,18 +169,167 @@ def _make_validator(data, indices, spec, hp, *, tactile_refresh="live"):
     def validate(model):
         # 固定独立随机流，让每轮以及不同模型评估同一批 (t, k)。
         rng = np.random.default_rng([hp.get("seed", 42), 0])
+        graphdef, model_state = nnx.split(model)
+        pending = deque()
         errors = []
-        for _, batch in batches(data, indices, spec, hp, rng=rng, validation=True, tactile_refresh=tactile_refresh):
+
+        def collect():
+            result, target, vla = pending.popleft()
+            got = np.asarray(result)
+            errors.append(np.stack([
+                np.square(got - target), np.square(vla - target), np.square(got - vla),
+            ]))
+
+        for _, batch in batches(
+            data, indices, spec, hp, rng=rng, validation=True, tactile_refresh=tactile_refresh,
+        ):
             rows = np.arange(len(batch["k"])), batch["k"]
-            got = np.asarray(decode(model, batch))
-            target, vla = batch["gt"][rows], batch["vla"][rows]
-            errors.append(np.stack([np.square(got - target), np.square(vla - target), np.square(got - vla)]))
+            result = decode(graphdef, model_state, batch)
+            jax.copy_to_host_async(result)
+            pending.append((result, batch["gt"][rows], batch["vla"][rows]))
+            if len(pending) >= 2:
+                collect()
+        while pending:
+            collect()
+
         values = np.concatenate(errors, axis=1).mean(axis=(1, 2), dtype=np.float64)
         if not np.isfinite(values).all():
             raise FloatingPointError("验证误差非有限值")
         return dict(zip(("val_mse_gt", "val_vla_mse_gt", "val_mse_vla"), values.tolist(), strict=True))
 
     return validate
+
+
+def _enable_bf16(model):
+    """只切换训练图中 Transformer 的矩阵乘和注意力计算，保留 FP32 主权重。"""
+    for block in model.blocks:
+        block.fc1.dtype = block.fc2.dtype = jax.numpy.bfloat16
+        for attention in (block.self_attention, block.cross_attention):
+            attention.dtype = jax.numpy.bfloat16
+            for projection in (attention.query, attention.key, attention.value, attention.out):
+                projection.dtype = jax.numpy.bfloat16
+
+
+def _compile_train_step(graphdef, state_tree, update, *, bf16=False):
+    """只在 JAX 追踪时构建 NNX 对象图。批间只传数组，避免反复分配数百个状态对象。"""
+    @jax.jit
+    def step(arrays, batch, key):
+        model, optimizer = nnx.merge(graphdef, state_tree.unflatten(arrays))
+        if bf16:
+            _enable_bf16(model)
+        values = update(model, optimizer, batch, key)
+        return state_tree.flatten_up_to(nnx.state((model, optimizer))), values
+
+    return step
+
+
+def _record_batch(totals, values, epoch, i, size, raw_path, indices, k):
+    if not np.isfinite(values["total"]):
+        raise FloatingPointError(f"epoch {epoch} batch {i} 的损失非有限值")
+    for name, value in values.items():
+        totals[name] = totals.get(name, 0.0) + float(value) * size
+    if raw_path is not None:
+        with raw_path.open("a") as file:
+            file.write(json.dumps({
+                "epoch": epoch, "batch": i, "cache_indices": indices.tolist(),
+                "k": k.tolist() if k is not None else None,
+                "loss": float(values["total"]),
+            }) + "\n")
+
+
+_MAX_GROUP_SIZE = 16
+
+
+@partial(jax.jit, static_argnames=("batch_size",))
+def _slice_group(inputs, first, *, batch_size):
+    # 将整轮缓冲留在循环外，避免 XLA 在 while 中另存一份完整触觉序列。
+    rows = min(len(inputs["k"]) // batch_size, _MAX_GROUP_SIZE) * batch_size
+    return jax.tree.map(lambda x: jax.lax.dynamic_slice_in_dim(x, first * batch_size, rows), inputs)
+
+
+def _train_group(step, state, inputs, keys, start, stop, *, batch_size):
+    # 最后一组的固定宽度切片向前对齐，循环只执行尚未处理的批次。
+    first = min(start, max(0, len(inputs["k"]) // batch_size - _MAX_GROUP_SIZE))
+    block = _slice_group(inputs, first, batch_size=batch_size)
+    return _update_group(step, state, block, keys, start, stop, first, batch_size=batch_size)
+
+
+@partial(jax.jit, static_argnames=("step", "batch_size"))
+def _update_group(step, state, inputs, keys, start, stop, first, *, batch_size):
+    """组内依次更新。动态边界让不满组的整批共用同一份编译结果。"""
+    def batch_at(i):
+        return jax.tree.map(lambda x: jax.lax.dynamic_slice_in_dim(x, i * batch_size, batch_size), inputs)
+
+    _, shapes = jax.eval_shape(step, state, batch_at(0), keys[0])
+    losses = {name: jnp.zeros((_MAX_GROUP_SIZE,), value.dtype) for name, value in shapes.items()}
+
+    def more(carry):
+        i, _, _, finite = carry
+        return (i < stop) & finite
+
+    def advance(carry):
+        i, arrays, history, _ = carry
+        arrays, values = step(arrays, batch_at(i - first), keys[i])
+        history = {name: history[name].at[i - start].set(value) for name, value in values.items()}
+        return i + 1, arrays, history, jnp.isfinite(values["total"])
+
+    _, state, losses, _ = jax.lax.while_loop(more, advance, (start, state, losses, True))
+    return state, losses
+
+
+def _train_resident_epoch(step, state, inputs, *, batch_size, seed, epoch, steps, group_size,
+                          raw_path=None, order=None):
+    """输入整轮常驻设备，完整批次分组提交，尾批保留原始形状和损失权重。"""
+    if not 1 <= group_size <= _MAX_GROUP_SIZE:
+        raise ValueError(f"每组更新步数必须在 1 到 {_MAX_GROUP_SIZE} 之间")
+    full, tail = divmod(len(inputs["k"]), batch_size)
+    if steps != full + bool(tail):
+        raise ValueError("整轮样本数与更新步数不匹配")
+    seed_key = jax.random.key(seed)
+    ids = jnp.arange(steps, dtype=jnp.uint32) + (epoch - 1) * steps
+    keys = jax.vmap(lambda i: jax.random.fold_in(seed_key, i))(ids)
+    totals = {}
+    offsets = jax.device_get(inputs["k"]) if raw_path is not None else None
+
+    def record(i, values, size):
+        rows = slice(i * batch_size, i * batch_size + size)
+        _record_batch(totals, values, epoch, i, size, raw_path,
+                      order[rows] if raw_path is not None else None,
+                      offsets[rows] if raw_path is not None else None)
+
+    for start in range(0, full, group_size):
+        stop = min(start + group_size, full)
+        state, losses = _train_group(step, state, inputs, keys, start, stop, batch_size=batch_size)
+        losses = jax.device_get(losses)
+        for i in range(start, stop):
+            record(i, {name: values[i - start] for name, values in losses.items()}, batch_size)
+    if tail:
+        batch = jax.tree.map(lambda x: x[full * batch_size:], inputs)
+        state, values = step(state, batch, keys[full])
+        record(full, jax.device_get(values), tail)
+    return state, totals
+
+
+def _train_epoch(step, state, epoch_batches, *, seed, epoch, steps, raw_path=None):
+    """在当前步执行时准备下一批，检查本步损失后才提交下一次更新。"""
+    seed_key = jax.random.key(seed)
+
+    def prepare():
+        for i, (indices, batch) in enumerate(epoch_batches):
+            key = jax.random.fold_in(seed_key, (epoch - 1) * steps + i)
+            yield i, indices, batch.get("k"), jax.device_put(batch), key
+
+    totals = {}
+    stream = prepare()
+    current = next(stream, None)
+    while current is not None:
+        i, indices, k, batch, key = current
+        state, values = step(state, batch, key)
+        jax.copy_to_host_async(values)
+        current = next(stream, None)
+        values = jax.device_get(values)
+        _record_batch(totals, values, epoch, i, len(indices), raw_path, indices, k)
+    return state, totals
 
 
 def _metadata(config, data, spec):
@@ -225,10 +380,12 @@ def _matches_checkpoint(saved, cfg, extra, spec, *, evaluate=False):
     """旧 Full 在已通过语义与参数校验后补齐新引入的默认元数据。"""
     decoder = copy.deepcopy(saved["decoder_config"])
     metadata = copy.deepcopy(checkpoint_extra(saved["extra_metadata"]))
-    if spec.aligned:
-        extra = copy.deepcopy(extra)
-        for item in (metadata, extra):
-            hp = item.get("training_configuration", {}).get("frs_training", {})
+    extra = copy.deepcopy(extra)
+    for item in (metadata, extra):
+        hp = item.get("training_configuration", {}).get("frs_training", {})
+        # 精度只作用于训练计算，断点保留 FP32 权重和优化器，允许在轮次边界切换。
+        hp.pop("bf16", None)
+        if spec.aligned:
             # 旧快照均为行监督，端点系数仅保存在训练配置中。
             item.setdefault("live_supervision", "row")
             hp.setdefault("live_supervision", "row")
@@ -326,28 +483,39 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
             raise ValueError("恢复需要匹配完整 epoch 的优化器状态")
         checkpoint.restore_optimizer_state(optimizer, opt_state=state, step=count)
 
-    step = make_train_step(spec, hp, model_cfg.get("state_dropout_rate", 0.0))
+    # 一起拆分模型和优化器，保留共享引用及恢复后的完整优化器状态。
+    graphdef, state = nnx.split((model, optimizer))
+    arrays, state_tree = jax.tree.flatten(state)
+    update = make_train_step(spec, hp, model_cfg.get("state_dropout_rate", 0.0))
+    bf16 = hp.get("bf16", False)
+    step = _compile_train_step(graphdef, state_tree, update, bf16=bf16)
     output.mkdir(parents=True, exist_ok=True)
     parameter_count = sum(x.size for x in jax.tree_util.tree_leaves(nnx.state(model, nnx.Param)))
     print(f"{spec} train={len(train)} val={len(val)} steps/epoch={steps} trainable_parameters={parameter_count}", flush=True)
+    print(f"start_epoch={start} transformer_compute={'bf16' if bf16 else 'fp32'} validation=fp32", flush=True)
     history = output / "history.csv"
+    raw_path = output / "training_batches.jsonl" if hp.get("save_training_raw") else None
+    group_size = int(os.environ.get("FRS_DEVICE_STEPS_PER_CALL", "0"))
+    if not 0 <= group_size <= _MAX_GROUP_SIZE:
+        raise ValueError(f"FRS_DEVICE_STEPS_PER_CALL 必须为 0 到 {_MAX_GROUP_SIZE} 的整数")
+    resident = ResidentInputs(data, train, spec, hp) if group_size else None
+    print(f"device_steps_per_call={group_size}", flush=True)
     for epoch in range(start, epochs + 1):
         order, offsets = [np.random.default_rng(key) for key in np.random.SeedSequence([seed, epoch]).spawn(2)]
-        totals = {}
-        for i, (indices, batch) in enumerate(batches(data, order.permutation(train), spec, hp, rng=offsets, epoch=epoch)):
-            key = jax.random.fold_in(jax.random.key(seed), (epoch - 1) * steps + i)
-            values = jax.device_get(step(model, optimizer, batch, key))
-            if not np.isfinite(values["total"]):
-                raise FloatingPointError(f"epoch {epoch} batch {i} 的损失非有限值")
-            for name, value in values.items():
-                totals[name] = totals.get(name, 0.0) + float(value) * len(indices)
-            if hp.get("save_training_raw"):
-                with (output / "training_batches.jsonl").open("a") as file:
-                    file.write(json.dumps({
-                        "epoch": epoch, "batch": i, "cache_indices": indices.tolist(),
-                        "k": batch["k"].tolist() if spec.aligned else None,
-                        "loss": float(values["total"]),
-                    }) + "\n")
+        indices = order.permutation(train)
+        if resident is None:
+            epoch_batches = batches(data, indices, spec, hp, rng=offsets, epoch=epoch)
+            arrays, totals = _train_epoch(
+                step, arrays, epoch_batches, seed=seed, epoch=epoch, steps=steps, raw_path=raw_path,
+            )
+        else:
+            inputs = resident.prepare(indices, offsets)
+            arrays, totals = _train_resident_epoch(
+                step, arrays, inputs, batch_size=batch_size, seed=seed, epoch=epoch, steps=steps,
+                group_size=group_size, raw_path=raw_path, order=indices,
+            )
+            del inputs
+        model, optimizer = nnx.merge(graphdef, state_tree.unflatten(arrays))
         metrics = {f"train_loss_{k}": v / len(train) for k, v in totals.items()}
         if epoch % hp.get("eval_every", 5) == 0 or epoch == epochs:
             metrics.update(validate(model))

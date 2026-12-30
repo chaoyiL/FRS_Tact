@@ -131,6 +131,7 @@ STATE_ACTION_PROFILES = {
 }
 NORM_STATS_KEYS = {"dir", "asset_id", "use_quantile_norm"}
 TRAINING_KEYS = {
+    "bf16",
     "sampled_step_weight",
     "live_supervision",
     "output",
@@ -955,6 +956,8 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
             if not (0 < weight < 1 or (spec.predicts_delta and weight == 1)):
                 interval = "(0, 1]" if spec.predicts_delta else "(0, 1)"
                 raise ValueError(f"{spec.tr_version} 的 sampled_step_weight 必须在 {interval} 内")
+    if _boolean(training, "bf16", prefix="frs_training.", default=False) and spec is None:
+        raise ValueError("frs_training.bf16 仅用于单任务 TacFRS 训练")
     live_supervision(spec, training)
     loss_mode = training.get("loss_mode", "gt")
     from train.pi05_frs.utils.objective_schema import validate_uniform_objective

@@ -140,8 +140,8 @@ main() {
         if tmux has-session -t "${TMUX_SESSION}" 2>/dev/null; then
             fail "tmux session already exists: ${TMUX_SESSION}"
         fi
-        printf -v inner 'source %q; run_pipeline %q %q' \
-            "${BASH_SOURCE[0]}" "${config_path}" "${output_dir}"
+        printf -v inner 'source %q; FRS_DEVICE_STEPS_PER_CALL=%q run_pipeline %q %q' \
+            "${SCRIPT_DIR}/start_frs_pi05_train.sh" "${FRS_DEVICE_STEPS_PER_CALL:-0}" "${config_path}" "${output_dir}"
         tmux new-session -d -s "${TMUX_SESSION}" -c "${TRAIN_ROOT}" "${inner}"
         log "pipeline started in tmux session ${TMUX_SESSION}"
         log "attach with: tmux attach -t ${TMUX_SESSION}"

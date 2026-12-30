@@ -133,35 +133,51 @@ def loss_components(
         wk = jnp.repeat(live_gate, d, axis=1)
         live_target = target.at[rows].set(wk * gt[rows] + (1 - wk) * a[rows])
 
-    plan_args = {"plan": a} if spec.uses_plan_condition else {}
-    opts = dict(state_keep_mask=keep, num_steps=steps, solver=solver, **plan_args)
-    if beta < 1:
-        fm = flow.flow_matching_loss_per_sample(
-            model, base, target, u, tactile, state=state, state_keep_mask=keep, **plan_args,
-        )
-        terms["fm"] = (1 - beta) * jnp.mean(fm)
+    def predict(initial, goal, times, tokens, states, mask, plan):
+        plan_args = {"plan": plan} if spec.uses_plan_condition else {}
+        t = times[:, None, None]
+        x = (1 - t) * initial + t * goal
+        velocity = model(x, times, tokens, state=states, state_keep_mask=mask, **plan_args)
+        decoded = None
         if decode_weight:
-            end = flow.decode_actions(model, base, tactile, state=state, **opts)
-            terms["decode"] = (1 - beta) * decode_weight * endpoint(end, gt, a, gate)
-        else:
-            terms["decode"] = jnp.zeros_like(terms["fm"])
-    time = u[:, None, None]
-    x = (1 - time) * base + time * live_target
-    # L1 仍用 k 时刻的反馈，只把预测和目标的监督范围同时扩展到整块。
-    selected = rows if live_scope == "row" else slice(None)
-    live_v = model(x, u, live, state=live_state, state_keep_mask=keep, **plan_args)[selected]
-    terms["row_fm"] = beta * jnp.mean(jnp.square(live_v - (live_target - base)[selected]))
-    if decode_weight:
-        live_end = flow.decode_actions(model, base, live, state=live_state, **opts)[selected]
-        terms["row_decode"] = beta * decode_weight * endpoint(live_end, gt[selected], a[selected], live_gate)
+            decoded = flow.decode_actions(
+                model, initial, tokens, state=states, state_keep_mask=mask,
+                num_steps=steps, solver=solver, **plan_args,
+            )
+        return velocity, decoded
+
+    if beta < 1 and training.get("bf16", False) and spec.predicts_delta and spec.uses_tactile:
+        # 两路样本共用流时间、状态丢弃掩码与动作初态，按批次拼接后独立计算损失。
+        velocity, decoded = predict(
+            jnp.concatenate((base, base)), jnp.concatenate((target, live_target)),
+            jnp.concatenate((u, u)), jnp.concatenate((tactile, live)),
+            jnp.concatenate((state, live_state)), jnp.concatenate((keep, keep)),
+            jnp.concatenate((a, a)) if spec.uses_plan_condition else None,
+        )
+        start_v, live_v = jnp.split(velocity, 2)
+        if decode_weight:
+            end, live_end = jnp.split(decoded, 2)
     else:
-        terms["row_decode"] = jnp.zeros_like(terms["row_fm"])
+        if beta < 1:
+            start_v, end = predict(base, target, u, tactile, state, keep, a)
+        live_v, live_end = predict(base, live_target, u, live, live_state, keep, a)
+
+    if beta < 1:
+        fm = jnp.mean(jnp.square(start_v - (target - base)), axis=(1, 2))
+        terms["fm"] = (1 - beta) * jnp.mean(fm)
+        terms["decode"] = ((1 - beta) * decode_weight * endpoint(end, gt, a, gate)
+                           if decode_weight else jnp.zeros_like(terms["fm"]))
+    selected = rows if live_scope == "row" else slice(None)
+    terms["row_fm"] = beta * jnp.mean(jnp.square(live_v[selected] - (live_target - base)[selected]))
+    terms["row_decode"] = (
+        beta * decode_weight * endpoint(live_end[selected], gt[selected], a[selected], live_gate)
+        if decode_weight else jnp.zeros_like(terms["row_fm"])
+    )
     return terms
 
 
 def make_train_step(spec: TRSpec, training: Mapping[str, Any], state_dropout_rate: float):
-    """每个样本使用同一流时间与状态丢弃掩码，位置抽样由数据端独立完成。"""
-    @nnx.jit
+    """构造由训练循环统一编译的更新。每个样本的两路监督共用流时间与状态丢弃掩码。"""
     def step(model, optimizer, batch, key):
         time_key, state_key = jax.random.split(key)
         shape = (batch["vla"].shape[0],)

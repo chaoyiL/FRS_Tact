@@ -1375,6 +1375,8 @@ def decode_fireflow(
         ),
         x_base,
         num_steps=num_steps,
+        # 首步在 scan 外。仅对实测的 BF16 十步训练图展开其余步骤，控制编译规模。
+        unroll=num_steps - 1 if num_steps == 10 and model.blocks[0].fc1.dtype == jnp.bfloat16 else 1,
     )
 
 

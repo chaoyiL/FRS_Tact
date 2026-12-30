@@ -109,6 +109,26 @@ class TaskDeploymentTest(unittest.TestCase):
 
 
 class AblationConfigTest(unittest.TestCase):
+    def test_bf16_can_change_at_resume_without_changing_the_recipe(self):
+        config = load_config(T3_FULL)
+        spec = TRSpec.from_config(config)
+        decoder = DecoderConfig(action_dim=9, action_horizon=50, tactile_window=10,
+                                num_tactile_tokens=2, state_dim=7, state_conditioning=True)
+        hp = config["frs_training"]
+        original = {**spec.metadata, "training_configuration": copy.deepcopy(config)}
+        hp["bf16"] = True
+        validate_config(config, check_paths=False)
+        mixed = {**spec.metadata, "training_configuration": config}
+        saved = {"decoder_config": dataclasses.asdict(decoder), "extra_metadata": original}
+        self.assertTrue(_matches_checkpoint(saved, decoder, mixed, spec))
+        self.assertTrue(_matches_checkpoint({**saved, "extra_metadata": mixed}, decoder, original, spec, evaluate=True))
+        self.assertIs(hp["bf16"], True)
+        hp["batch_size"] += 1
+        self.assertFalse(_matches_checkpoint(saved, decoder, mixed, spec))
+        hp["bf16"] = "false"
+        with self.assertRaisesRegex(ValueError, "bf16"):
+            validate_config(config, check_paths=False)
+
     def test_paired_t3_recipes_keep_full_inputs_and_reset_resume(self):
         full = load_config(T3_FULL)
         self.assertEqual(full["datasets"][0]["repo_id"], "KaiyueChen/insert_01")
