@@ -166,6 +166,11 @@ def load_config(path: Path) -> dict[str, Any]:
         value = yaml.safe_load(file)
     if not isinstance(value, dict):
         raise ValueError(f"config root must be a mapping: {path}")
+    return normalize_config(value)
+
+
+def normalize_config(value: dict[str, Any]) -> dict[str, Any]:
+    """为单任务或共享训练中的一个原生数据源补齐模型布局。"""
     if "train" in value or "deploy" in value:
         _reject_unknown_keys(value, {"train", "deploy"}, prefix="config")
         value = dict(_mapping(value.get("train"), "train"))

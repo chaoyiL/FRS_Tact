@@ -408,6 +408,21 @@ def train_or_evaluate(config: Mapping[str, Any], spec: TRSpec, *, evaluate: bool
         data.close()
 
 
+def build_optimizer(model, hp, steps):
+    """单任务与联合训练都按每轮真实更新次数配置学习率。"""
+    epochs = hp.get("epochs", 300)
+    return flow.make_optimizer(
+        model, learning_rate=flow.resolve_peak_learning_rate(
+            hp.get("learning_rate", 3e-4), model_dim=model.config.model_dim,
+            lr_reference_dim=hp.get("lr_reference_dim", 256),
+        ),
+        weight_decay=hp.get("weight_decay", 1e-4), grad_clip_norm=hp.get("grad_clip_norm", 1.0),
+        warmup_steps=min(hp.get("warmup_epochs", 5), epochs - 1) * steps,
+        total_steps=epochs * steps, min_learning_rate_ratio=hp.get("min_lr_ratio", 0.1),
+        cosine_decay=hp.get("lr_schedule", "cosine") == "cosine",
+    )
+
+
 def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
     hp, model_cfg = config["frs_training"], config["model"]
     output = resolve_local_path(hp["output"])
@@ -455,15 +470,7 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
         model = TactileConditionedFlowDecoder(cfg, rngs=nnx.Rngs(seed))
 
     steps = math.ceil(len(train) / batch_size)
-    optimizer = flow.make_optimizer(
-        model, learning_rate=flow.resolve_peak_learning_rate(
-            hp.get("learning_rate", 3e-4), model_dim=cfg.model_dim, lr_reference_dim=hp.get("lr_reference_dim", 256)
-        ),
-        weight_decay=hp.get("weight_decay", 1e-4), grad_clip_norm=hp.get("grad_clip_norm", 1.0),
-        warmup_steps=min(hp.get("warmup_epochs", 5), epochs - 1) * steps,
-        total_steps=epochs * steps, min_learning_rate_ratio=hp.get("min_lr_ratio", 0.1),
-        cosine_decay=hp.get("lr_schedule", "cosine") == "cosine",
-    )
+    optimizer = build_optimizer(model, hp, steps)
     if resume:
         state, count = checkpoint.load_optimizer_state(snapshot)
         if state is None or count != (start - 1) * steps:

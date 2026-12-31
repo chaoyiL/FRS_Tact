@@ -1,4 +1,4 @@
-"""单任务 TacFRS 在所选动作通道上计算损失，不计 VLA 填充维度。"""
+"""TacFRS 在所选动作通道上计算损失，不计 VLA 填充或空闲臂维度。"""
 
 from collections.abc import Mapping
 from typing import Any
@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from flax import nnx
 
 from train.pi05_frs.utils import model as flow
+from train.pi05_frs.utils.joint import MaskedResidual, active_mse
 from train.pi05_frs.utils.objective_schema import live_supervision
 from utils.tacfrs import TRSpec
 from utils.tr_decoder import TactileConditionedFlowDecoder
@@ -41,6 +42,16 @@ def loss_components(
     low = training.get("rank_low_gate_threshold", 0.3)
     high = training.get("rank_high_gate_threshold", 0.7)
     n, d = spec.num_arms, spec.output_dim_per_arm
+    active = batch.get("action_mask")
+    if active is not None:
+        if spec != TRSpec("TR-07-residual", 2, 10, "full") or active.shape != (len(a), 20):
+            raise ValueError("共享掩码仅适用于双臂 20 维 residual full")
+        # BF16 训练将起点和实时两路拼在同一批次中，掩码要按相同顺序拼接。
+        both = beta < 1 and training.get("bf16", False)
+        model = MaskedResidual(model, jnp.concatenate((active, active)) if both else active)
+
+    def mse(error):
+        return jnp.mean(jnp.square(error)) if active is None else active_mse(error, active)
 
     def effective_gate(raw):
         if raw.shape != (gt.shape[0], n):
@@ -70,7 +81,7 @@ def loss_components(
 
     def endpoint(pred, demo, plan, g):
         if spec.predicts_delta:
-            return jnp.mean(jnp.square(pred - (demo - plan)))
+            return mse(pred - (demo - plan))
         return jnp.mean(flow.mixed_endpoint_mse(g, wrist_mse(pred, demo), wrist_mse(pred, plan)))
 
     terms = {}
@@ -122,12 +133,13 @@ def loss_components(
         live_v, live_end = predict(base, live_target, u, live, live_state, keep, a)
 
     if beta < 1:
-        fm = jnp.mean(jnp.square(start_v - (target - base)), axis=(1, 2))
+        error = start_v - (target - base)
+        fm = jnp.mean(jnp.square(error), axis=(1, 2)) if active is None else active_mse(error, active)
         terms["fm"] = (1 - beta) * jnp.mean(fm)
         terms["decode"] = ((1 - beta) * decode_weight * endpoint(end, gt, a, gate)
                            if decode_weight else jnp.zeros_like(terms["fm"]))
     selected = rows if live_scope == "row" else slice(None)
-    terms["row_fm"] = beta * jnp.mean(jnp.square(live_v[selected] - (live_target - base)[selected]))
+    terms["row_fm"] = beta * mse(live_v[selected] - (live_target - base)[selected])
     terms["row_decode"] = (
         beta * decode_weight * endpoint(live_end[selected], gt[selected], a[selected], live_gate)
         if decode_weight else jnp.zeros_like(terms["row_fm"])
