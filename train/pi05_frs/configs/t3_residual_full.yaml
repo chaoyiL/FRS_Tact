@@ -1,9 +1,9 @@
-# T3 插管。复用原 Full 时，请将资产、缓存和输出路径指向该次训练的实际位置。
+# T3 插管 10D Full。仅用实时观测监督抽样行，FM 和端点系数均为 1。
 train:
   tr_version: TR-07-residual
   tr_variant: full
   num_arms: 1
-  output_dim_per_arm: 9
+  output_dim_per_arm: 10
   checkpoint: checkpoints/model/pi05_task3_0830_1w
   allow_download: false
   datasets:
@@ -15,7 +15,7 @@ train:
     model_sample_steps: 10
     # 反演步数统一由 configs/tacfrs.yaml 指定，严格固定为 15 步，不得随意修改。
     reverse_solver: slerpflow
-    batch_size: 64
+    batch_size: 4
     load_workers: 4
     flush_every: 8
     inference_seed: 0
@@ -31,7 +31,7 @@ train:
     enabled: true
     root: train/pi05_frs/outputs/T3/tactile
     dtype: float16
-    precompute_batch_size: 128
+    precompute_batch_size: 32
     precompute_num_workers: 4
     precompute_prefetch_factor: 2
     precompute_video_backend: torchcodec
@@ -52,18 +52,13 @@ train:
     asset_id: insert_0102_train90
     use_quantile_norm: true
   frs_training:
-    output: train/pi05_frs/outputs/T3/residual/full
+    output: train/pi05_frs/outputs/T3/residual_10d/full
+    bf16: true
     tactile_window_divisor: 5
     history_stride: 3
-    sampled_step_weight: 0.5  # 与 d285331 的双分支 Full 一致
-    live_supervision: row
-    aux_decode_weight: 4.0
+    aux_decode_weight: 1.0
     aux_decode_steps: 10
     aux_decode_solver: fireflow
-    gate_tau: 0.4
-    gate_temperature: 0.1
-    rank_low_gate_threshold: 0.3
-    rank_high_gate_threshold: 0.7
     model_dim: 256
     depth: 6
     num_heads: 4

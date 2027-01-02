@@ -46,7 +46,7 @@ class LossAblationTest(unittest.TestCase):
         }
         self.u = jnp.array([0.3])
         self.keep = jnp.array([True])
-        self.weights = {"sampled_step_weight": 0.5, "aux_decode_weight": 4.0}
+        self.weights = {"aux_decode_weight": 4.0}
         self.outputs = (
             _channels([[0, 0]]), _channels([[2, 1]]),
             _channels([[1, 1]]), _channels([[3, 0]]),
@@ -57,7 +57,7 @@ class LossAblationTest(unittest.TestCase):
 
         def velocity(x, u, tactile, *, state, state_keep_mask):
             calls.append((x, u, tactile, state, state_keep_mask))
-            if tactile is self.batch["tactile"]:
+            if "tactile" in self.batch and tactile is self.batch["tactile"]:
                 return outputs[0]
             self.assertIs(tactile, self.batch["live_tactile"])
             return outputs[1]
@@ -66,7 +66,7 @@ class LossAblationTest(unittest.TestCase):
             if forbid_decode:
                 self.fail("端点权重为零时不应执行积分")
             self.assertIs(base, self.batch["flow_base"])
-            if tactile is self.batch["tactile"]:
+            if "tactile" in self.batch and tactile is self.batch["tactile"]:
                 self.assertIs(state, self.batch["state"])
                 return outputs[2]
             self.assertIs(tactile, self.batch["live_tactile"])
@@ -79,77 +79,103 @@ class LossAblationTest(unittest.TestCase):
             )
         return terms, calls, decoder.call_count
 
-    def test_hand_calculation_and_default_row_mode(self):
+    def test_aligned_full_uses_only_live_condition_and_selected_row(self):
+        self.batch.pop("tactile")
+        self.batch.pop("state")
         full, calls, count = self.evaluate(self.outputs, self.weights)
-        row, _, _ = self.evaluate(self.outputs, {**self.weights, "live_supervision": "row"})
-        all_rows, _, _ = self.evaluate(self.outputs, {**self.weights, "live_supervision": "all"})
+        explicit, _, _ = self.evaluate(self.outputs, {**self.weights, "time_alignment": True})
         no_endpoint, _, count_zero = self.evaluate(
-            self.outputs, {**self.weights, "aux_decode_weight": 0.0}, forbid_decode=True,
+            self.outputs, {"aux_decode_weight": 0.0}, forbid_decode=True,
         )
-
-        self.assertEqual(count, 2)
+        self.assertEqual(set(full), {"row_fm", "row_decode"})
+        self.assertEqual(set(no_endpoint), {"row_fm", "row_decode"})
+        self.assertEqual(count, 1)
         self.assertEqual(count_zero, 0)
-        self.assertEqual(set(full), {"fm", "decode", "row_fm", "row_decode"})
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0][2], self.batch["live_tactile"])
+        self.assertIs(calls[0][3], self.batch["live_state"])
+        self.assertIs(calls[0][1], self.u)
+        self.assertIs(calls[0][4], self.keep)
         for key in full:
-            np.testing.assert_allclose(full[key], row[key])
-        for parts, expected in ((full, 2.50), (all_rows, 12.25), (no_endpoint, 0.50)):
-            self.assertAlmostEqual(float(sum(parts.values())), expected, places=6)
-        self.assertEqual(float(no_endpoint["decode"]), 0.0)
+            np.testing.assert_allclose(full[key], explicit[key])
+        self.assertAlmostEqual(float(sum(full.values())), 1.0, places=6)
+        self.assertAlmostEqual(float(sum(no_endpoint.values())), 1.0, places=6)
         self.assertEqual(float(no_endpoint["row_decode"]), 0.0)
-        self.assertIs(calls[0][2], self.batch["tactile"])
-        self.assertIs(calls[0][3], self.batch["state"])
-        self.assertIs(calls[1][2], self.batch["live_tactile"])
-        self.assertIs(calls[1][3], self.batch["live_state"])
-        for _, u, _, _, keep in calls:
-            self.assertIs(u, self.u)
-            self.assertIs(keep, self.keep)
 
-    def test_only_all_rows_responds_to_unselected_live_output(self):
         changed = list(self.outputs)
         changed[1] = changed[1].at[0, 0, :].add(5)
         changed[3] = changed[3].at[0, 0, :].add(7)
-        for extra in ({}, {"aux_decode_weight": 0.0}, {"live_supervision": "all"}):
-            hp = {**self.weights, **extra}
-            before, _, _ = self.evaluate(self.outputs, hp)
-            after, _, _ = self.evaluate(changed, hp)
-            for name in ("fm", "decode"):
-                np.testing.assert_allclose(before[name], after[name])
-            if extra.get("live_supervision") == "all":
-                self.assertNotEqual(float(before["row_fm"]), float(after["row_fm"]))
-                self.assertNotEqual(float(before["row_decode"]), float(after["row_decode"]))
-            else:
-                for name in ("row_fm", "row_decode"):
-                    np.testing.assert_allclose(before[name], after[name])
+        after, _, _ = self.evaluate(changed, self.weights)
+        for name in full:
+            np.testing.assert_allclose(full[name], after[name])
 
-    def test_all_rows_use_their_own_residual_targets(self):
+    def test_unaligned_full_uses_only_start_condition_and_whole_chunk(self):
+        for key in ("k", "live_tactile", "live_state"):
+            self.batch.pop(key)
+        hp = {**self.weights, "time_alignment": False}
+        terms, calls, count = self.evaluate(self.outputs, hp)
+        self.assertEqual(set(terms), {"fm", "decode"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(count, 1)
+        self.assertIs(calls[0][2], self.batch["tactile"])
+        self.assertIs(calls[0][3], self.batch["state"])
+        self.assertAlmostEqual(float(terms["fm"]), 0.0, places=6)
+        self.assertAlmostEqual(float(terms["decode"]), 4.0, places=6)
+
+        changed = list(self.outputs)
+        changed[0] = changed[0].at[0, 0, :].add(5)
+        changed[2] = changed[2].at[0, 0, :].add(7)
+        after, _, _ = self.evaluate(changed, hp)
+        self.assertNotEqual(float(terms["fm"]), float(after["fm"]))
+        self.assertNotEqual(float(terms["decode"]), float(after["decode"]))
+
+    def test_endpoint_default_is_one_for_residual_and_four_for_gate(self):
+        outputs = (*self.outputs[:3], _channels([[3, 2]]))
+        self.batch.pop("tactile")
+        self.batch.pop("state")
+        residual, _, _ = self.evaluate(outputs, {})
+        weighted, _, _ = self.evaluate(outputs, self.weights)
+        self.assertAlmostEqual(float(residual["row_decode"]), 4.0, places=6)
+        self.assertAlmostEqual(float(weighted["row_decode"]), 16.0, places=6)
+
+        self.spec = TRSpec("TR-07-gate", 1, 9, "full")
+        self.batch["live_gate"] = jnp.array([[0.0]])
+        gate, _, _ = self.evaluate(outputs, {})
+        self.assertEqual(set(gate), {"row_fm", "row_decode"})
+        self.assertAlmostEqual(float(gate["row_decode"]), 16.0, places=6)
+
+    def test_unaligned_rows_use_their_own_residual_targets(self):
         self.batch["vla"] = _channels([[1, 2, 3], [4, 5, 6]])
         residual = _channels([[0.4, -0.7, 1.2], [1.4, -1.7, 2.2]])
         self.batch["gt"] = self.batch["vla"] + residual
         self.batch["flow_base"] = _channels([[0.1, 0.3, -0.2], [-0.4, 0.7, 0.9]])
-        self.batch["k"] = jnp.array([0, 2])
+        for key in ("k", "live_tactile", "live_state"):
+            self.batch.pop(key)
         self.u = jnp.array([0.2, 0.8])
         self.keep = jnp.array([True, False])
         velocity = residual - self.batch["flow_base"]
         terms, calls, _ = self.evaluate(
             (velocity, velocity, residual, residual),
-            {**self.weights, "live_supervision": "all"},
+            {**self.weights, "time_alignment": False},
         )
+        self.assertEqual(set(terms), {"fm", "decode"})
         for value in terms.values():
             self.assertAlmostEqual(float(value), 0.0, places=12)
         expected_x = (1 - self.u[:, None, None]) * self.batch["flow_base"] + self.u[:, None, None] * residual
-        for x, _, _, _, _ in calls:
-            np.testing.assert_allclose(x, expected_x, rtol=1e-6, atol=1e-6)
+        self.assertEqual(len(calls), 1)
+        np.testing.assert_allclose(calls[0][0], expected_x, rtol=1e-6, atol=1e-6)
 
-    def test_no_endpoint_preserves_fm_and_removes_endpoint_gradients(self):
+    def test_aligned_no_endpoint_removes_only_endpoint_gradients(self):
         outputs = (
             _channels([[0.2, 0.4]]), _channels([[2, 1]]),
             _channels([[1, 1]]), _channels([[3, 2]]),
         )
-        no_endpoint = {**self.weights, "aux_decode_weight": 0.0}
+        self.batch.pop("tactile")
+        self.batch.pop("state")
+        no_endpoint = {"aux_decode_weight": 0.0}
         full_terms, _, _ = self.evaluate(outputs, self.weights)
         l2_terms, _, _ = self.evaluate(outputs, no_endpoint, forbid_decode=True)
-        for name in ("fm", "row_fm"):
-            np.testing.assert_allclose(full_terms[name], l2_terms[name])
+        np.testing.assert_allclose(full_terms["row_fm"], l2_terms["row_fm"])
 
         def total(*params, hp, forbid_decode):
             terms, _, _ = self.evaluate(params, hp, forbid_decode=forbid_decode)
@@ -158,11 +184,33 @@ class LossAblationTest(unittest.TestCase):
         grad = jax.grad(total, argnums=(0, 1, 2, 3))
         full_grad = grad(*outputs, hp=self.weights, forbid_decode=False)
         l2_grad = grad(*outputs, hp=no_endpoint, forbid_decode=True)
-        for index in (0, 1):
-            np.testing.assert_allclose(full_grad[index], l2_grad[index])
-        for index in (2, 3):
-            self.assertGreater(float(jnp.linalg.norm(full_grad[index])), 0.0)
+        np.testing.assert_allclose(full_grad[1], l2_grad[1])
+        for index in (0, 2):
+            np.testing.assert_array_equal(full_grad[index], jnp.zeros_like(full_grad[index]))
             np.testing.assert_array_equal(l2_grad[index], jnp.zeros_like(l2_grad[index]))
+        np.testing.assert_array_equal(l2_grad[3], jnp.zeros_like(l2_grad[3]))
+        for index in (1, 3):
+            np.testing.assert_array_equal(full_grad[index][:, 0], jnp.zeros_like(full_grad[index][:, 0]))
+            self.assertGreater(float(jnp.linalg.norm(full_grad[index][:, 1])), 0.0)
+
+    def test_unaligned_gradients_cover_all_rows_of_start_condition(self):
+        outputs = (
+            _channels([[0.2, 0.4]]), _channels([[2, 1]]),
+            _channels([[1, 1]]), _channels([[3, 2]]),
+        )
+        for key in ("k", "live_tactile", "live_state"):
+            self.batch.pop(key)
+
+        def total(*params):
+            terms, _, _ = self.evaluate(params, {**self.weights, "time_alignment": False})
+            return sum(terms.values())
+
+        gradients = jax.grad(total, argnums=(0, 1, 2, 3))(*outputs)
+        for index in (0, 2):
+            for row in (0, 1):
+                self.assertGreater(float(jnp.linalg.norm(gradients[index][:, row])), 0.0)
+        for index in (1, 3):
+            np.testing.assert_array_equal(gradients[index], jnp.zeros_like(gradients[index]))
 
 
 class TrainingStepTest(unittest.TestCase):
@@ -220,7 +268,7 @@ class TrainingStepTest(unittest.TestCase):
 
     def test_compiled_state_matches_nnx_step_across_batches(self):
         spec = TRSpec("TR-07-residual", 1, 9)
-        hp = {"sampled_step_weight": 0.5, "aux_decode_steps": 2}
+        hp = {"aux_decode_steps": 2}
 
         def create():
             model = self.make_model()
@@ -267,7 +315,7 @@ class TrainingStepTest(unittest.TestCase):
             key = jax.random.fold_in(jax.random.key(9), i)
             expected = reference_step(reference_model, reference_optimizer, current, key)
             flat_state, actual = compiled_step(flat_state, current, key)
-            self.assertEqual(set(actual), {"total", "fm", "decode", "row_fm", "row_decode"})
+            self.assertEqual(set(actual), {"total", "row_fm", "row_decode"})
             assert_tree_close(actual, expected)
             assert_tree_close(state_tree.unflatten(flat_state), nnx.state((reference_model, reference_optimizer)))
 
@@ -384,32 +432,28 @@ class TrainingStepTest(unittest.TestCase):
         self.assertEqual(calls, [0, 1])
 
 
-def _separate_losses(model, batch, u, keep, *, supervision):
-    """参考路径始终分别计算起点与实时反馈，不调用待测损失实现。"""
+def _separate_losses(model, batch, u, keep, *, time_alignment):
+    """独立参考计算：对齐取实时行，无对齐取块首整块。"""
     base, vla, gt = batch["flow_base"], batch["vla"], batch["gt"]
     target = gt - vla
     x = (1.0 - u[:, None, None]) * base + u[:, None, None] * target
     velocity_target = target - base
-    start_v = model(x, u, batch["tactile"], state=batch["state"], state_keep_mask=keep)
-    live_v = model(x, u, batch["live_tactile"], state=batch["live_state"], state_keep_mask=keep)
-    start_end = decode_actions(
-        model, base, batch["tactile"], state=batch["state"],
+    tactile = batch["live_tactile"] if time_alignment else batch["tactile"]
+    state = batch["live_state"] if time_alignment else batch["state"]
+    velocity = model(x, u, tactile, state=state, state_keep_mask=keep)
+    end = decode_actions(
+        model, base, tactile, state=state,
         state_keep_mask=keep, num_steps=2, solver="fireflow",
     )
-    live_end = decode_actions(
-        model, base, batch["live_tactile"], state=batch["live_state"],
-        state_keep_mask=keep, num_steps=2, solver="fireflow",
-    )
-    selected = (jnp.arange(vla.shape[0]), batch["k"]) if supervision == "row" else slice(None)
+    selected = (jnp.arange(vla.shape[0]), batch["k"]) if time_alignment else slice(None)
+    prefix = "row_" if time_alignment else ""
     return {
-        "fm": 0.5 * jnp.mean(jnp.square(start_v - velocity_target)),
-        "decode": 2.0 * jnp.mean(jnp.square(start_end - target)),
-        "row_fm": 0.5 * jnp.mean(jnp.square(live_v[selected] - velocity_target[selected])),
-        "row_decode": 2.0 * jnp.mean(jnp.square(live_end[selected] - target[selected])),
+        f"{prefix}fm": jnp.mean(jnp.square(velocity[selected] - velocity_target[selected])),
+        f"{prefix}decode": 4.0 * jnp.mean(jnp.square(end[selected] - target[selected])),
     }
 
 
-class PairedFlowTest(unittest.TestCase):
+class SingleConditionFlowTest(unittest.TestCase):
     def test_separate_losses_and_gradients_for_full_and_tail_batches(self):
         config = DecoderConfig(
             action_dim=9, action_horizon=3, tactile_window=2, gru_hidden_dim=4,
@@ -445,29 +489,34 @@ class PairedFlowTest(unittest.TestCase):
                 size = batch["vla"].shape[0]
                 u = jax.random.uniform(time_key, (size,))
                 keep = jax.random.bernoulli(state_key, 0.9, (size,))
-                for supervision in (("row", "all") if variant == "full" else ("row",)):
-                    with self.subTest(variant=variant, size=size, supervision=supervision):
+                for time_alignment in ((True, False) if variant == "full" else (True,)):
+                    with self.subTest(variant=variant, size=size, time_alignment=time_alignment):
                         hp = {
-                            "sampled_step_weight": 0.5,
                             "aux_decode_weight": 4.0,
                             "aux_decode_steps": 2,
                             "aux_decode_solver": "fireflow",
-                            "live_supervision": supervision,
-                            # 触发优化路径；这里的模型和运算仍为 FP32。
+                            "time_alignment": time_alignment,
+                            # 检查 BF16 训练配置下的损失接口；参考计算为 FP32。
                             "bf16": True,
                         }
 
+                        excluded = ("tactile", "state") if time_alignment else ("k", "live_tactile", "live_state")
+                        current = {key: value for key, value in batch.items() if key not in excluded}
+
                         def result(candidate, reference):
                             parts = (
-                                _separate_losses(candidate, batch, u, keep, supervision=supervision)
-                                if reference else loss_components(candidate, batch, spec=spec, training=hp, u=u, keep=keep)
+                                _separate_losses(candidate, current, u, keep, time_alignment=time_alignment)
+                                if reference else loss_components(candidate, current, spec=spec, training=hp, u=u, keep=keep)
                             )
                             return sum(parts.values()), parts
 
                         calculate = nnx.value_and_grad(result, has_aux=True)
                         (_, expected), expected_grad = calculate(nnx.merge(graph, initial), True)
                         (_, actual), actual_grad = calculate(nnx.merge(graph, initial), False)
-                        self.assertEqual(set(actual), {"fm", "decode", "row_fm", "row_decode"})
+                        self.assertEqual(set(actual), set(expected))
+                        self.assertEqual(
+                            set(actual), {"row_fm", "row_decode"} if time_alignment else {"fm", "decode"},
+                        )
                         for name in expected:
                             self.assertEqual(actual[name].dtype, jnp.float32)
                             self.assertTrue(np.isfinite(actual[name]))
@@ -509,23 +558,49 @@ class ResidentInputTest(unittest.TestCase):
         )]
         train = data.complete_indices(np.arange(len(frames)))
         order = np.random.default_rng(9).permutation(train)
-        for variant in ("full", "action_init"):
-            for weight in (0.5, 1.0):
-                with self.subTest(variant=variant, weight=weight):
-                    spec = TRSpec("TR-07-residual", 1, 9, variant)
-                    hp = {"sampled_step_weight": weight, "batch_size": 4}
-                    resident = ResidentInputs(data, train, spec, hp)
-                    expected_rng, actual_rng = np.random.default_rng(7), np.random.default_rng(7)
-                    expected = list(batches(data, order, spec, hp, rng=expected_rng))
-                    actual = resident.prepare(order, actual_rng)
-                    self.assertEqual(actual_rng.bit_generator.state, expected_rng.bit_generator.state)
-                    self.assertEqual(actual.keys(), expected[0][1].keys())
-                    for name, value in actual.items():
-                        reference = np.concatenate([batch[name] for _, batch in expected])
-                        self.assertEqual(value.dtype, reference.dtype)
-                        np.testing.assert_array_equal(value, reference, err_msg=name)
-                    with self.assertRaises(ValueError):
-                        resident.prepare(np.zeros_like(order), actual_rng)
+        cases = (
+            ("full", {}),
+            ("full", {"aux_decode_weight": 0.0}),
+            ("full", {"time_alignment": False}),
+            ("action_init", {}),
+            ("state_only", {}),
+            ("direct_residual", {}),
+            ("random_action_cond", {"seed": 123}),
+        )
+        for variant, changes in cases:
+            with self.subTest(variant=variant, changes=changes):
+                spec = TRSpec("TR-07-residual", 1, 10 if variant != "full" else 9, variant)
+                hp = {"batch_size": 4, **changes}
+                resident = ResidentInputs(data, train, spec, hp)
+                expected_rng, actual_rng = np.random.default_rng(7), np.random.default_rng(7)
+                original_rng = np.random.default_rng(7).bit_generator.state
+                aligned = changes.get("time_alignment", True)
+                with mock.patch.object(data, "aligned_conditions", wraps=data.aligned_conditions) as live_conditions:
+                    expected = list(batches(data, order, spec, hp, rng=expected_rng, epoch=7))
+                    if not aligned:
+                        live_conditions.assert_not_called()
+                actual = resident.prepare(order, actual_rng, epoch=7)
+                self.assertEqual(actual_rng.bit_generator.state, expected_rng.bit_generator.state)
+                self.assertEqual(actual.keys(), expected[0][1].keys())
+                for key in ("tactile", "state"):
+                    self.assertEqual(key in actual, not aligned)
+                for key in ("k", "live_tactile", "live_state"):
+                    self.assertEqual(key in actual, aligned)
+                if not aligned:
+                    self.assertEqual(actual_rng.bit_generator.state, original_rng)
+                for name, value in actual.items():
+                    reference = np.concatenate([batch[name] for _, batch in expected])
+                    self.assertEqual(value.dtype, reference.dtype)
+                    np.testing.assert_array_equal(value, reference, err_msg=name)
+                if variant == "random_action_cond":
+                    second = resident.prepare(order[::-1], actual_rng, epoch=7)
+                    np.testing.assert_array_equal(second["flow_base"][::-1], actual["flow_base"])
+                    third = resident.prepare(order, actual_rng, epoch=8)
+                    self.assertFalse(np.array_equal(third["flow_base"], actual["flow_base"]))
+                if variant == "direct_residual":
+                    self.assertNotIn("flow_base", actual)
+                with self.assertRaises(ValueError):
+                    resident.prepare(np.zeros_like(order), actual_rng, epoch=7)
 
 
 @jax.jit
@@ -534,11 +609,12 @@ def _resident_test_step(state, batch, key):
     index, accum, keys = state
     key_data = jax.random.key_data(key)
     keys = keys.at[index].set(key_data)
-    updated = accum + jnp.sum(batch["x"]) + (key_data[0] % 7).astype(jnp.float32) * 0.125
+    updated = accum + jnp.sum(batch["vla"]) + (key_data[0] % 7).astype(jnp.float32) * 0.125
     loss = batch["loss"][0]
     loss = jnp.where(jnp.any(batch["bad"] == 1), jnp.float32(jnp.nan), loss)
     loss = jnp.where(jnp.any(batch["bad"] == 2), jnp.float32(jnp.inf), loss)
-    aux = batch["x"][0] + batch["k"][0].astype(jnp.float32) * 0.125 + accum * 0.0625
+    offset = batch["k"][0].astype(jnp.float32) if "k" in batch else 0.0
+    aux = batch["vla"][0] + offset * 0.125 + accum * 0.0625
     return [index + 1, updated, keys], {"total": loss, "aux": aux}
 
 
@@ -547,7 +623,7 @@ def _resident_test_inputs(count, batch_size, failures=()):
     losses = np.array([2**24, 1, 1, 0.25, 0.5, 0.75], dtype=np.float32)
     sample = np.arange(count)
     inputs = {
-        "x": (sample.astype(np.float32) + 1) * np.float32(0.125),
+        "vla": (sample.astype(np.float32) + 1) * np.float32(0.125),
         "k": ((sample * 13 + 7) % 50).astype(np.int32),
         "loss": losses[(sample // batch_size) % len(losses)],
         "bad": np.zeros(count, dtype=np.int32),
@@ -562,7 +638,7 @@ def _resident_test_state(steps):
 
 
 def _resident_test_reference(inputs, batch_size, *, seed, epoch, steps):
-    count = len(inputs["k"])
+    count = len(inputs["vla"])
     batches = (
         (np.arange(start, min(start + batch_size, count)),
          {name: value[start:start + batch_size] for name, value in inputs.items()})
@@ -640,6 +716,27 @@ class ResidentEpochTest(unittest.TestCase):
                 "loss": float(inputs["loss"][start]),
             })
         self.assertEqual(rows[1:], expected)
+
+    def test_unaligned_grouped_updates_allow_no_k_and_record_null(self):
+        count = 7
+        steps = math.ceil(count / self.batch_size)
+        inputs = dict(_resident_test_inputs(count, self.batch_size))
+        del inputs["k"]
+        kwargs = dict(seed=self.seed, epoch=self.epoch, steps=steps)
+        expected_state, expected_totals = _resident_test_reference(inputs, self.batch_size, **kwargs)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "training_batches.jsonl"
+            actual_state, actual_totals = _train_resident_epoch(
+                _resident_test_step, _resident_test_state(steps), inputs,
+                batch_size=self.batch_size, group_size=2, raw_path=path,
+                order=np.arange(count), **kwargs,
+            )
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual(actual_totals, expected_totals)
+        for actual, expected in zip(actual_state, expected_state, strict=True):
+            np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(len(rows), steps)
+        self.assertTrue(all(row["k"] is None for row in rows))
 
     def test_device_loop_stops_running_updates_at_first_nonfinite_loss(self):
         inputs = _resident_test_inputs(12, self.batch_size, failures=((1, 1),))

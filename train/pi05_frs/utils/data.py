@@ -24,6 +24,19 @@ Array = jax.Array
 SplitName = Literal["train", "val"]
 
 
+def random_flow_base(pairs: MultiCachedPairs, indices, shape, *, seed: int, epoch: int) -> np.ndarray:
+    """按数据源、轨迹和帧为每个计划生成高斯初态，验证固定使用第 0 轮。"""
+    sources, _ = pairs.source_and_local_indices(indices)
+    episodes = pairs.metadata_values(indices, "episode_index")
+    frames = pairs.metadata_values(indices, "dataset_index")
+    return np.stack([
+        np.random.default_rng(np.random.SeedSequence(
+            [int(seed), int(epoch), int(source), int(episode), int(frame)]
+        )).standard_normal(shape, dtype=np.float32)
+        for source, episode, frame in zip(sources, episodes, frames, strict=True)
+    ])
+
+
 def resolve_tactile_window(*, action_horizon: int, window_divisor: int) -> int:
     """Return window = action_horizon // window_divisor (must divide evenly)."""
 

@@ -28,7 +28,7 @@ from train.pi05_frs.utils.path_safety import validate_fresh_output_root
 from train.pi05_frs.utils.path_safety import validate_implicit_resume_root
 from train.pi05_frs.utils.path_safety import validate_output_roots
 from train.pi05_frs.utils.bimanual_schema import validate_bimanual_action_dim
-from train.pi05_frs.utils.objective_schema import live_supervision
+from train.pi05_frs.utils.objective_schema import time_alignment
 
 
 TRAIN_ROOT = Path(__file__).resolve().parents[1]
@@ -127,8 +127,7 @@ STATE_ACTION_PROFILES = {
 NORM_STATS_KEYS = {"dir", "asset_id", "use_quantile_norm"}
 TRAINING_KEYS = {
     "bf16",
-    "sampled_step_weight",
-    "live_supervision",
+    "time_alignment",
     "output",
     "tactile_window_divisor",
     "history_stride",
@@ -909,14 +908,9 @@ def validate_config(config: Mapping[str, Any], *, check_paths: bool) -> Mapping[
             raise ValueError("num_arms 与 model.state_action_profile 必须一致，且需开启 state_conditioning")
         if model.get("tactile_keys") != list(spec.tactile_keys):
             raise ValueError("触觉通道顺序与 num_arms 不匹配，源字段差异请用 rename_map")
-        if "sampled_step_weight" in training:
-            weight = _number(training, "sampled_step_weight", prefix="frs_training.", default=0.5)
-            if not (0 < weight < 1 or (spec.predicts_delta and weight == 1)):
-                interval = "(0, 1]" if spec.predicts_delta else "(0, 1)"
-                raise ValueError(f"{spec.tr_version} 的 sampled_step_weight 必须在 {interval} 内")
     if _boolean(training, "bf16", prefix="frs_training.", default=False) and spec is None:
         raise ValueError("frs_training.bf16 仅用于单任务 TacFRS 训练")
-    live_supervision(spec, training)
+    time_alignment(spec, training)
     _boolean(training, "save_training_raw", prefix="frs_training.", default=False)
 
     sanitized_cache_dirs = [

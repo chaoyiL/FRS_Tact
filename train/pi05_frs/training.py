@@ -23,13 +23,13 @@ from train.pi05_frs.tools.train_frs import (
     resolve_local_path, resolve_url_or_local_path, resolved_dataset_sources, source_cache_dir,
 )
 from train.pi05_frs.utils import checkpoint, model as flow
-from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches, resolve_tactile_window
-from train.pi05_frs.utils.objective_schema import live_supervision
+from train.pi05_frs.utils.data import CachedTactileEmbeddingBatches, random_flow_base, resolve_tactile_window
+from train.pi05_frs.utils.objective_schema import endpoint_weight, time_alignment
 from train.pi05_frs.utils.resident import ResidentInputs
 from train.pi05_frs.utils.tactile_gate import (
     gate_weights_from_change, tactile_change_from_tokens, tactile_change_per_wrist_from_tokens,
 )
-from train.pi05_frs.utils.tr_loss import make_train_step, sampled_step_weight
+from train.pi05_frs.utils.tr_loss import make_train_step
 from utils.tacfrs import TRSpec, checkpoint_extra
 from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
@@ -86,51 +86,39 @@ def _conditions(config, spec):
 
 
 def batches(data, indices, spec: TRSpec, hp, *, rng=None, validation=False, epoch=0, tactile_refresh="live"):
-    """验证用固定的 k。TR-07 系列训练每次访问重新抽 k，起点索引始终指向同一 A、Z 和 GT。"""
+    """验证用固定的 k。训练时仅对齐模式抽 k，关闭对齐只读取块首观测。"""
     pairs = data.pairs
     horizon = pairs.manifest["action_horizon"]
-    use_start = not validation and sampled_step_weight(spec, hp) < 1
+    aligned = validation or time_alignment(spec, hp)
     for ix, z, a, gt, state in pairs.batches_for_indices(indices, batch_size=hp.get("batch_size", 64)):
         batch = {"vla": a[..., spec.indices], "gt": gt[..., spec.indices]}
         if spec.uses_flow:
-            if spec.tr_variant == "random_action_cond":
-                sources, _ = pairs.source_and_local_indices(ix)
-                episodes = pairs.metadata_values(ix, "episode_index")
-                frames = pairs.metadata_values(ix, "dataset_index")
-                seed = int(hp.get("seed", 42))
-                batch["flow_base"] = np.stack([
-                    np.random.default_rng(np.random.SeedSequence(
-                        [seed, 0 if validation else int(epoch), int(source), int(episode), int(frame)]
-                    )).standard_normal(batch["vla"].shape[1:], dtype=np.float32)
-                    for source, episode, frame in zip(sources, episodes, frames, strict=True)
-                ])
+            if spec.uses_plan_condition:
+                batch["flow_base"] = random_flow_base(
+                    pairs, ix, batch["vla"].shape[1:], seed=hp.get("seed", 42), epoch=0 if validation else epoch,
+                )
             elif spec.tr_variant == "action_init":
                 batch["flow_base"] = batch["vla"]
             else:
                 batch["flow_base"] = z[..., spec.indices]
+        if not aligned:
+            batch.update(state=state, tactile=data.encode_cache_indices(ix))
+            yield ix, batch
+            continue
         k = rng.integers(0, horizon, len(ix), dtype=np.int32)
         tactile_k = k if tactile_refresh == "live" else (
             np.zeros_like(k) if tactile_refresh == "frozen" else (k // 6) * 6
         )
         live_t, live_s = data.aligned_conditions(ix, k, tactile_offsets=tactile_k)
         batch.update(k=k, live_tactile=live_t, live_state=live_s)
-        if use_start:
-            tactile = data.encode_cache_indices(ix)
-            batch.update(state=state, tactile=tactile)
-            if spec.uses_tactile_gate:
-                baseline = data.baseline_tokens_for_cache_indices(ix)
-
-                def gates(tokens):
-                    if spec.num_arms == 1:
-                        change = tactile_change_from_tokens(tokens, baseline)[:, None]
-                    else:
-                        change = tactile_change_per_wrist_from_tokens(tokens, baseline)
-                    return gate_weights_from_change(
-                        change, tau=hp.get("gate_tau", 0.5), temperature=hp.get("gate_temperature", 0.1)
-                    )
-
-                batch["gate"] = gates(np.asarray(tactile[:, -1]))
-                batch["live_gate"] = gates(live_t[:, -1])
+        if not validation and spec.uses_tactile_gate:
+            baseline = data.baseline_tokens_for_cache_indices(ix)
+            tokens = live_t[:, -1]
+            change = (tactile_change_from_tokens(tokens, baseline)[:, None] if spec.num_arms == 1
+                      else tactile_change_per_wrist_from_tokens(tokens, baseline))
+            batch["live_gate"] = gate_weights_from_change(
+                change, tau=hp.get("gate_tau", 0.5), temperature=hp.get("gate_temperature", 0.1)
+            )
         yield ix, batch
 
 
@@ -229,13 +217,13 @@ _MAX_GROUP_SIZE = 16
 @partial(jax.jit, static_argnames=("batch_size",))
 def _slice_group(inputs, first, *, batch_size):
     # 将整轮缓冲留在循环外，避免 XLA 在 while 中另存一份完整触觉序列。
-    rows = min(len(inputs["k"]) // batch_size, _MAX_GROUP_SIZE) * batch_size
+    rows = min(len(inputs["vla"]) // batch_size, _MAX_GROUP_SIZE) * batch_size
     return jax.tree.map(lambda x: jax.lax.dynamic_slice_in_dim(x, first * batch_size, rows), inputs)
 
 
 def _train_group(step, state, inputs, keys, start, stop, *, batch_size):
     # 最后一组的固定宽度切片向前对齐，循环只执行尚未处理的批次。
-    first = min(start, max(0, len(inputs["k"]) // batch_size - _MAX_GROUP_SIZE))
+    first = min(start, max(0, len(inputs["vla"]) // batch_size - _MAX_GROUP_SIZE))
     block = _slice_group(inputs, first, batch_size=batch_size)
     return _update_group(step, state, block, keys, start, stop, first, batch_size=batch_size)
 
@@ -268,20 +256,20 @@ def _train_resident_epoch(step, state, inputs, *, batch_size, seed, epoch, steps
     """输入整轮常驻设备，完整批次分组提交，尾批保留原始形状和损失权重。"""
     if not 1 <= group_size <= _MAX_GROUP_SIZE:
         raise ValueError(f"每组更新步数必须在 1 到 {_MAX_GROUP_SIZE} 之间")
-    full, tail = divmod(len(inputs["k"]), batch_size)
+    full, tail = divmod(len(inputs["vla"]), batch_size)
     if steps != full + bool(tail):
         raise ValueError("整轮样本数与更新步数不匹配")
     seed_key = jax.random.key(seed)
     ids = jnp.arange(steps, dtype=jnp.uint32) + (epoch - 1) * steps
     keys = jax.vmap(lambda i: jax.random.fold_in(seed_key, i))(ids)
     totals = {}
-    offsets = jax.device_get(inputs["k"]) if raw_path is not None else None
+    offsets = jax.device_get(inputs.get("k")) if raw_path is not None else None
 
     def record(i, values, size):
         rows = slice(i * batch_size, i * batch_size + size)
         _record_batch(totals, values, epoch, i, size, raw_path,
                       order[rows] if raw_path is not None else None,
-                      offsets[rows] if raw_path is not None else None)
+                      offsets[rows] if offsets is not None else None)
 
     for start in range(0, full, group_size):
         stop = min(start + group_size, full)
@@ -332,14 +320,13 @@ def _metadata(config, data, spec):
         "history_stride": data.history_stride,
         "aux_decode_steps": hp.get("aux_decode_steps", 10),
         "aux_decode_solver": hp.get("aux_decode_solver", "fireflow"),
-        "sampled_step_weight": sampled_step_weight(spec, hp),
+        "time_alignment": time_alignment(spec, hp),
         "training_configuration": {
             **config,
             "frs_training": {k: v for k, v in hp.items() if k not in ("resume", "resume_from", "output")},
         },
     }
     extra.update(
-        live_supervision=live_supervision(spec, hp),
         initial_state={"full": "reverse", "action_init": "action", "direct_residual": "none",
                        "state_only": "reverse", "random_action_cond": "independent_normal"}[spec.tr_variant],
         uses_reverse=spec.uses_reverse, uses_flow=spec.uses_flow,
@@ -347,7 +334,7 @@ def _metadata(config, data, spec):
         noise_seed_strategy="seed_epoch_source_episode_frame" if spec.uses_plan_condition else None,
     )
     if spec.uses_flow:
-        extra["aux_decode_weight"] = hp.get("aux_decode_weight", 4.0)
+        extra["aux_decode_weight"] = endpoint_weight(spec, hp)
     if not spec.predicts_delta:
         extra.update(
             gate_tau=hp.get("gate_tau", 0.5),
@@ -375,17 +362,17 @@ def _matches_checkpoint(saved, cfg, extra, spec, *, evaluate=False):
             hp.pop(key, None)
         for key in ("residual_bound", "oracle_safe_mse_threshold", "oracle_repair_mse_threshold"):
             item.pop(key, None)
-        # 旧快照均为行监督，端点系数仅保存在训练配置中。
-        item.setdefault("live_supervision", "row")
-        hp.setdefault("live_supervision", "row")
+        # 对齐方式写在快照顶层。省略默认值与显式 true 表示相同的训练目标。
+        hp.pop("time_alignment", None)
         if spec.uses_flow:
-            hp.setdefault("aux_decode_weight", 4.0)
+            # 缺少显式系数的历史快照按当时的 4 识别。新快照记录实际系数。
+            hp.setdefault("aux_decode_weight", item.get("aux_decode_weight", 4.0))
             item.setdefault("aux_decode_weight", hp["aux_decode_weight"])
-        if spec.predicts_delta:
-            # 顶层记录实际权重。续训必须相同，离线验证始终只取实时行。
-            hp.pop("sampled_step_weight", None)
-            if evaluate:
-                item.pop("sampled_step_weight", None)
+        if evaluate and "time_alignment" not in metadata:
+            # 旧模型仅可离线复评，验证始终使用实时行。保留所有其他来源和目标检查。
+            for key in ("live_supervision", "sampled_step_weight", "time_alignment"):
+                item.pop(key, None)
+                hp.pop(key, None)
     if spec.tr_variant == "full":
         metadata.setdefault("tr_variant", "full")
         nested = metadata.get("training_configuration")
@@ -438,8 +425,10 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
         if not _matches_checkpoint(saved, cfg, extra, spec, evaluate=evaluate):
             raise ValueError("checkpoint 训练配置或缓存来源与当前实验不一致")
         if evaluate:
+            # 历史双路快照没有单一的对齐开关，不能用当前配方的默认值标记它。
             print(json.dumps({"epoch": saved["epoch"], "tr_version": spec.tr_version, "tr_variant": spec.tr_variant,
-                              **{k: extra[k] for k in ("live_supervision", "aux_decode_weight") if k in extra},
+                              "time_alignment": saved["extra_metadata"].get("time_alignment"),
+                              **({"aux_decode_weight": extra["aux_decode_weight"]} if spec.uses_flow else {}),
                               "tactile_refresh": tactile_refresh, "checkpoint": str(snapshot),
                               "trainable_parameters": sum(x.size for x in jax.tree_util.tree_leaves(nnx.state(model, nnx.Param))),
                               **validate(model)}))
@@ -480,6 +469,7 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
     parameter_count = sum(x.size for x in jax.tree_util.tree_leaves(nnx.state(model, nnx.Param)))
     print(f"{spec} train={len(train)} val={len(val)} steps/epoch={steps} trainable_parameters={parameter_count}", flush=True)
     print(f"start_epoch={start} transformer_compute={'bf16' if bf16 else 'fp32'} validation=fp32", flush=True)
+    print(f"time_alignment={extra['time_alignment']} aux_decode_weight={extra.get('aux_decode_weight')}", flush=True)
     history = output / "history.csv"
     raw_path = output / "training_batches.jsonl" if hp.get("save_training_raw") else None
     group_size = int(os.environ.get("FRS_DEVICE_STEPS_PER_CALL", "0"))
@@ -496,7 +486,7 @@ def _run(config, data, spec, *, evaluate, tactile_refresh="live"):
                 step, arrays, epoch_batches, seed=seed, epoch=epoch, steps=steps, raw_path=raw_path,
             )
         else:
-            inputs = resident.prepare(indices, offsets)
+            inputs = resident.prepare(indices, offsets, epoch=epoch)
             arrays, totals = _train_resident_epoch(
                 step, arrays, inputs, batch_size=batch_size, seed=seed, epoch=epoch, steps=steps,
                 group_size=group_size, raw_path=raw_path, order=indices,

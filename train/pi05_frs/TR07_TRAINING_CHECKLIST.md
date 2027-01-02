@@ -1,6 +1,6 @@
-# TacFRS 四任务训练清单
+# TacFRS 四任务训练清单（历史记录）
 
-**本轮共 16 组。** T1 至 T4 各训练 4 个独立的 `TR-07-residual` 解码器，每组 40 轮，合计 640 轮。冻结 π0.5 和触觉编码器，不额外训练 Full。
+本清单记录 2026-12-30 的 16 组消融计划：T1 至 T4 各训练 4 个独立的 `TR-07-residual` 解码器，每组 40 轮，合计 640 轮。冻结 π0.5 和触觉编码器，不额外训练 Full。新训练使用[当前监督规则](README.md#残差版损失消融)；历史 Full 和消融的训练目标与当前规则不同。
 
 ## 1. 输入文件地址
 
@@ -17,7 +17,7 @@
 
 ## 2. 训练参数
 
-| 项目 | 本轮设置 |
+| 项目 | 历史设置 |
 | --- | --- |
 | 训练预算 | 沿用每组 40 轮，训练 batch size 32，每 2 轮验证一次。训练种子 42，独立初始化，`resume=false` |
 | 数据划分 | 每任务 300 条训练轨迹、35 条验证轨迹，`split_seed=42`。同任务 4 组共用[原始划分](https://huggingface.co/liuchaoyi/TacFRS-TR07-four-tasks-d285331/tree/main/protocol)、动作缓存及触觉缓存 |
@@ -30,7 +30,7 @@
 
 ## 3. 实验范围
 
-Full 仅作为参数参照，`tr_variant=full`、`live_supervision=row`、`aux_decode_weight=4.0`、`sampled_step_weight=0.5`。四组均显式保留 0.5，使块首分支与实时分支等权。每组只改变表中一项，模型和指标按任务与组名独立保存。
+当时 Full 仅作为参数参照，`tr_variant=full`、`live_supervision=row`、`aux_decode_weight=4.0`、`sampled_step_weight=0.5`。四组均显式保留 0.5，使块首分支与实时分支等权。每组只改变表中一项，模型和指标按任务与组名独立保存。
 
 | 消融 | 输出目录名 | 与 Full 的差异 | T1 | T2 | T3 | T4 |
 | --- | --- | --- | :---: | :---: | :---: | :---: |
@@ -41,17 +41,15 @@ Full 仅作为参数参照，`tr_variant=full`、`live_supervision=row`、`aux_d
 
 两项损失消融仍用 `tr_variant=full`。它们各自从头训练。每组按最小 `val_mse_gt` 选择 best，再用同一份配置独立复评。保留第 40 轮的指标。
 
-[历史 Full](https://huggingface.co/liuchaoyi/TacFRS-TR07-four-tasks-d285331) 的原始训练缓存为 50 步反演，本轮使用新的 15 步缓存。引用历史结果时标明这一差异，避免把全部变化归因于单项消融。
+[历史 Full](https://huggingface.co/liuchaoyi/TacFRS-TR07-four-tasks-d285331) 的原始训练缓存为 50 步反演，本轮消融使用 15 步缓存。引用历史结果时标明这一差异，避免把全部变化归因于单项消融。历史 T1/T3 10D 档案也采用两路等权，仅作归档和离线复评，不用于新训练或续训；新 Full 只监督实时行，No Alignment 只用块首观测监督整块。不能将跨训练规则的差异归因于单项修改。
 
-## 4. Hugging Face 上传目标
+## 4. 历史 Hugging Face 上传目标
 
 - 计划新建私有模型仓库 `liuchaoyi/TacFRS-TR07-residual-ablations`，实验名 `four_tasks_20261230`。使用集群已授权的登录凭据。
 - 每组目录为 `TR07-residual/four_tasks_20261230/<任务>/<组名>/`。例如 T1 第一组的权重放在 `TR07-residual/four_tasks_20261230/T1/action_init/best/`。
 - 每组训练与复评成功后，上传 **best 完整快照**，在同组目录附 `train.yaml`、`history.csv` 和 `validation.json`。不上传 last、原始数据或缓存。
 - 上传后核对文件清单与远端版本，保留 NAS 原件。上传失败时只重试该组的上传，不重复训练。
 
-## 5. 启动指令
+## 5. 原清单状态
 
-**本次为「只检查清单」。** 本包的离线校验不启动训练，不创建远端仓库，不上传文件。
-
-正式运行时可发送「按这份清单启动训练，成功后上传到指定仓库」。只调度表中的 16 组，按组记录最佳轮次、验证误差、复评结果、上传状态与远端版本。
+原清单为「只检查清单」，当时的离线校验不启动训练、不创建远端仓库或上传文件。实际训练和上传状态以各组归档为准。
