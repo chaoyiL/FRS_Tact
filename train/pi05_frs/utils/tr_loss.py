@@ -1,4 +1,4 @@
-"""单任务 TacFRS 在所选动作通道上计算损失，不计 VLA 填充维度。"""
+"""TacFRS 在所选动作通道上计算损失，不计 VLA 填充或空闲臂维度。"""
 
 from collections.abc import Mapping
 from typing import Any
@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from flax import nnx
 
 from train.pi05_frs.utils import model as flow
+from train.pi05_frs.utils.joint import MaskedResidual, active_mse
 from train.pi05_frs.utils.objective_schema import endpoint_weight, time_alignment
 from utils.tacfrs import TRSpec
 from utils.tr_decoder import TactileConditionedFlowDecoder
@@ -27,6 +28,15 @@ def loss_components(
     a, gt = batch["vla"], batch["gt"]
     if gt.shape != a.shape or gt.shape[-1] != spec.action_dim:
         raise ValueError("示范和 VLA 必须匹配同一紧凑动作块")
+    active = batch.get("action_mask")
+    if active is not None:
+        if not aligned or spec != TRSpec("TR-07-residual", 2, 10, "full") or active.shape != (len(a), 20):
+            raise ValueError("共享掩码仅适用于时间对齐的双臂 20 维 residual full")
+        model = MaskedResidual(model, active)
+
+    def mse(error):
+        return jnp.mean(jnp.square(error)) if active is None else active_mse(error, active)
+
     if aligned:
         selected = (jnp.arange(a.shape[0]), batch["k"])
         tactile = batch["live_tactile"] if spec.uses_tactile else None
@@ -52,7 +62,7 @@ def loss_components(
     def endpoint(prediction):
         pred = prediction[selected]
         if spec.predicts_delta:
-            return jnp.mean(jnp.square(pred - target[selected]))
+            return mse(pred - target[selected])
 
         def wrist_mse(reference):
             error = (pred - reference[selected]).reshape(-1, spec.num_arms, spec.output_dim_per_arm)
@@ -71,7 +81,7 @@ def loss_components(
     t = u[:, None, None]
     x = (1 - t) * base + t * target
     velocity = model(x, u, tactile, state=state, state_keep_mask=keep, **plan_args)
-    fm = jnp.mean(jnp.square(velocity[selected] - (target - base)[selected]))
+    fm = mse(velocity[selected] - (target - base)[selected])
     weight = endpoint_weight(spec, training)
     decode = jnp.zeros_like(fm)
     if weight:

@@ -1,0 +1,115 @@
+# 四任务共享同一套 TR 权重，读取每个任务已有的动作与触觉缓存。
+train:
+  tr_version: TR-07-residual
+  tr_variant: full
+  output_dim_per_arm: 10
+  allow_download: false
+  action_cache:
+    model_sample_steps: 10
+    reverse_solver: slerpflow
+    batch_size: 4
+    load_workers: 4
+    flush_every: 8
+    inference_seed: 0
+    split_seed: 42
+    val_fraction: 0.1
+    frame_stride: 5
+    drop_tail_action_chunks: 1
+    max_episodes: null
+    max_samples: null
+    num_train_episodes: 300
+    num_val_episodes: 35
+  tactile_embedding_cache:
+    enabled: true
+    dtype: float16
+    precompute_batch_size: 32
+    precompute_num_workers: 4
+    precompute_prefetch_factor: 2
+    precompute_video_backend: torchcodec
+    precompute_flush_every: 20
+  model:
+    use_tactile_encoder: true
+    tactile_encoder_path: checkpoints/encoder/encoder_ckpt_0824
+    freeze_tactile_encoder: true
+    tactile_embedding_dim: 512
+    tactile_image_size: 224
+    state_conditioning: true
+    state_dropout_rate: 0.1
+    action_horizon: 50
+    paligemma_variant: gemma_2b_lora
+    action_expert_variant: gemma_300m_lora
+  frs_training:
+    output: train/pi05_frs/outputs/q6_full_aligned
+    tactile_window_divisor: 5
+    history_stride: 3
+    aux_decode_weight: 1.0
+    aux_decode_steps: 10
+    aux_decode_solver: fireflow
+    model_dim: 256
+    depth: 6
+    num_heads: 4
+    mlp_ratio: 4
+    learning_rate: 0.0003
+    weight_decay: 0.0001
+    grad_clip_norm: 1.0
+    warmup_epochs: 2
+    lr_reference_dim: 256
+    min_lr_ratio: 0.1
+    lr_schedule: cosine
+    batch_size: 32
+    epochs: 40
+    validation_steps: 10
+    eval_every: 2
+    seed: 42
+    resume: false
+    resume_from: null
+    bf16: true
+tasks:
+  T1:
+    num_arms: 2
+    dataset:
+      repo_id: KaiyueChen/pick_01
+      root: data/lerobot_v30/KaiyueChen/pick_01
+      action_key: action
+    checkpoint: checkpoints/model/pi05_task1_0902_8k
+    norm_stats:
+      dir: checkpoints/model/pi05_task1_0902_8k/assets
+      asset_id: pick_0102
+      use_quantile_norm: true
+    cache_dir: train/pi05_frs/outputs/four_tasks_20261230/T1
+  T2:
+    num_arms: 2
+    dataset:
+      repo_id: KaiyueChen/bread_02
+      root: data/lerobot_v30/KaiyueChen/bread_02
+      action_key: action
+    checkpoint: checkpoints/model/pi05_task2_0902_12k
+    norm_stats:
+      dir: checkpoints/model/pi05_task2_0902_12k/assets
+      asset_id: bread_01020304
+      use_quantile_norm: true
+    cache_dir: train/pi05_frs/outputs/four_tasks_20261230/T2
+  T3:
+    num_arms: 1
+    dataset:
+      repo_id: KaiyueChen/insert_01
+      root: data/lerobot_v30/KaiyueChen/insert_01
+      action_key: action
+    checkpoint: checkpoints/model/pi05_task3_0830_1w
+    norm_stats:
+      dir: checkpoints/model/pi05_task3_0830_1w/assets
+      asset_id: insert_0102_train90
+      use_quantile_norm: true
+    cache_dir: train/pi05_frs/outputs/four_tasks_20261230/T3
+  T4:
+    num_arms: 1
+    dataset:
+      repo_id: KaiyueChen/press_01
+      root: data/lerobot_v30/KaiyueChen/press_01
+      action_key: action
+    checkpoint: checkpoints/model/pi05_task4_0830_6k
+    norm_stats:
+      dir: checkpoints/model/pi05_task4_0830_6k/assets
+      asset_id: press_0102
+      use_quantile_norm: true
+    cache_dir: train/pi05_frs/outputs/four_tasks_20261230/T4
