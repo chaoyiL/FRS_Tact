@@ -21,6 +21,7 @@ from .frs_config import validate_frs_config_section
 from .right_arm_adapter import expand_right_action
 
 if TYPE_CHECKING:
+    from .frs_runtime import FRSChunkReady
     from .policy import Pi05DeploymentConfig
 
 
@@ -585,14 +586,24 @@ class ObservationSaver:
         self._thread = threading.Thread(target=self._worker, daemon=True)
         self._thread.start()
 
-    def submit(self, iteration: int, obs_seq: int, observation: Mapping[str, Any]) -> None:
+    def submit(
+        self,
+        iteration: int,
+        obs_seq: int,
+        observation: Mapping[str, Any],
+        *,
+        frs_chunk: FRSChunkReady | None = None,
+    ) -> None:
+        """将观测和可选的只读原始动作块一起交给后台线程。"""
         if not self.enabled or iteration % self.save_every:
             return
-        payload = {
+        payload: dict[str, Any] = {
             key: np.asarray(observation[key]).copy()
             for key in (*self.image_keys, "observation.state")
             if key in observation
         }
+        if frs_chunk is not None:
+            payload["frs_chunk"] = frs_chunk
         try:
             self._queue.put_nowait((iteration, obs_seq, payload))
         except queue.Full:
@@ -617,6 +628,23 @@ class ObservationSaver:
         assert self.output_dir is not None
         step_dir = self.output_dir / f"step_{iteration:06d}"
         step_dir.mkdir()
+        metadata: dict[str, Any] = {"iteration": iteration, "obs_seq": obs_seq}
+        chunk = observation.get("frs_chunk")
+        if chunk is not None:
+            np.savez(
+                step_dir / "vla.npz",
+                action_vla=chunk.action_vla,
+                action_vla_normalized=chunk.action_vla_normalized,
+                x_base=chunk.x_base,
+            )
+            metadata.update(
+                chunk_id=chunk.chunk_id,
+                tr_version=chunk.tr_version,
+                tr_variant=chunk.tr_variant,
+                uses_flow=chunk.uses_flow,
+                noise_seed=chunk.noise_seed,
+                noise_trial_id=chunk.noise_trial_id,
+            )
         for key in self.image_keys:
             if key not in observation:
                 continue
@@ -628,9 +656,7 @@ class ObservationSaver:
             name = key.replace("/", "_").replace(".", "_")
             cv2.imwrite(str(step_dir / f"{name}.jpg"), cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
         np.save(step_dir / "observation_state.npy", observation["observation.state"])
-        (step_dir / "metadata.json").write_text(
-            json.dumps({"iteration": iteration, "obs_seq": obs_seq}), encoding="utf-8"
-        )
+        (step_dir / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
 
     def close(self) -> None:
         if not self.enabled:
@@ -670,13 +696,14 @@ def submit_observation(
     obs_seq: int,
     observation: Mapping[str, Any],
     *,
+    frs_chunk: FRSChunkReady | None = None,
     logger: logging.Logger = LOGGER,
 ) -> None:
     """Submit one observation without allowing logging failures into control."""
     if saver is None:
         return
     try:
-        saver.submit(iteration, obs_seq, observation)
+        saver.submit(iteration, obs_seq, observation, frs_chunk=frs_chunk)
     except Exception as error:
         logger.warning("Could not queue observation for saving: %s", error)
 

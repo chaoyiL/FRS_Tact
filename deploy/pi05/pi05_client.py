@@ -53,17 +53,32 @@ def predict_robot_action_chunk(
     *,
     seed: int,
     num_steps: int,
+    trace: dict[str, Any] | None = None,
 ) -> np.ndarray:
-    """Predict and validate one complete, robot-space pi0.5 action chunk."""
+    """返回机器人空间动作，可同时记录此次推理的原始预测和 Unix 秒时间戳。"""
+    started = time.time()
     normalized = policy.predict_action_chunk(observation, task, seed=seed, num_steps=num_steps)
     expected_model = (1, policy.config.action_horizon, policy.config.action_dim)
     if normalized.shape != expected_model:
         raise ValueError(f"pi0.5 action must have shape {expected_model}, got {normalized.shape}")
-    action = np.asarray(policy.unnormalize_actions(normalized[0]), dtype=np.float32)
+    # 只搬运一次模型输出，保留模型的全部维度（含补齐维）。
+    normalized = np.asarray(normalized[0], dtype=np.float32)
+    action = np.asarray(policy.unnormalize_actions(normalized), dtype=np.float32)
     expected_robot = (policy.config.action_horizon, policy.config.robot_action_dim)
     if action.shape != expected_robot or not np.isfinite(action).all():
         raise ValueError(f"robot action must be finite with shape {expected_robot}, got {action.shape}")
-    return np.ascontiguousarray(action)
+    action = np.ascontiguousarray(action)
+    if trace is not None:
+        trace.update(
+            version=1,
+            kind="pi05_vision",
+            prediction_source="direct_decode",
+            vla_normalized=normalized,
+            vla_action=action,
+            inference_started_at=started,
+            inference_finished_at=time.time(),
+        )
+    return action
 
 
 def _prepare_policy_observation(
@@ -107,7 +122,6 @@ def run_vision_loop(
         raise ValueError("manual-tilt-only requires an enabled manual_tilt configuration")
     while max_iterations <= 0 or completed < max_iterations:
         obs_seq, raw_observation = bridge.receive_observation(timeout=observation_timeout_s)
-        submit_observation(saver, completed + 1, obs_seq, raw_observation, logger=LOGGER)
         command = commands.poll()
         if command == "q":
             return True
@@ -120,6 +134,7 @@ def run_vision_loop(
             print(f"[manual-tilt] Taking over at obs_seq={obs_seq}; model inference disabled")
         if manual_tilt is not None and manual_tilt.active:
             action = manual_tilt.next_chunk(raw_observation)
+            trace = {"version": 1, "kind": "pi05_manual_tilt"}
             if manual_tilt.done and not reported_done:
                 print("[manual-tilt] Tilt and dwell complete; holding, no return motion. q + Enter to stop")
                 reported_done = True
@@ -127,9 +142,13 @@ def run_vision_loop(
             from .manual_tilt import hold_action_chunk
 
             action = hold_action_chunk(raw_observation, manual_tilt.config.action_horizon)
+            trace = {"version": 1, "kind": "pi05_manual_hold"}
         else:
             observation = _prepare_policy_observation(raw_observation, policy, image_keys)
-            action = predict_robot_action_chunk(policy, observation, task, seed=seed, num_steps=sample_steps)
+            trace = {}
+            action = predict_robot_action_chunk(
+                policy, observation, task, seed=seed, num_steps=sample_steps, trace=trace
+            )
         # STOP received during inference must not be followed by another action.
         # A tilt request during inference waits for the next fresh observation.
         command = commands.poll()
@@ -139,8 +158,10 @@ def run_vision_loop(
         wire_action = prepare_wire_action(
             action, raw_observation, held_grippers=commands.held_grippers, hold_right_arm=hold_right_arm,
         )
-        bridge.send_action(wire_action, obs_seq)
+        # 服务端直接记录同一条消息中的 20D 指令，trace 保留覆盖前的 10D/20D 预测。
+        bridge.send_action(wire_action, obs_seq, trace=trace)
         completed += 1
+        submit_observation(saver, completed, obs_seq, raw_observation, logger=LOGGER)
     return False
 
 

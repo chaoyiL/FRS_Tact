@@ -18,6 +18,8 @@ cd ~/vb3_robot_server
 bash scripts/bimanual_pi05.sh --mode frs
 ```
 
+**同限速对照实验**可在上述两条命令末尾都加 `--max-pos-speed 1.0 --max-rot-speed 1.0`，统一使用较低的上限。省略时保留各自原有的服务端上限，纯视觉为 1.0 m/s 和 1.0 rad/s，FRS 为 2.2 m/s 和 2.2 rad/s。
+
 如需先看相机画面，在服务端目录运行 `bash scripts/check_robot.sh --profile pi05`，Residual 用 `--profile pi05-frs`。退出检查窗口释放相机后再启动服务。切换模型前先结束上一轮会话。
 
 ## 终端 B · 客户端
@@ -44,20 +46,40 @@ export XLA_PYTHON_CLIENT_MEM_FRACTION=0.90
 | T3 右臂取管并插回 | `bash deploy/pi05/scripts/start_task.sh T3 pi05` | `bash deploy/pi05/scripts/start_task.sh T3 residual` |
 | T4 右臂按面包机按钮 | `bash deploy/pi05/scripts/start_task.sh T4 pi05` | `bash deploy/pi05/scripts/start_task.sh T4 residual` |
 
+**通用模式下 π0.5、TR-07 和各消融共用 30 Hz，默认执行 50 步。** 请先更新并重启两端。一个完整块名义时长约 1.67 秒。纯视觉一次预测整块，VB3 逐行调度。FRS 在调度前还逐行修正。通用模式下两者均默认连续控制夹爪，专项保护沿用原逻辑。实机对照时还要核对服务端速度上限，详见[动作频率与调度](deploy/pi05/README.md#tr-修正频率与动作块)。
+
 省略策略名时默认选择 `residual`，如 `bash deploy/pi05/scripts/start_task.sh T3`。运行对照组 `TR-07-gate` 时将策略名换为 `gate`，服务端同样使用 `frs`。可先用 `bash deploy/pi05/scripts/start_task.sh T3 gate --check` 核对对应任务的 Gate 权重。
 
-T1 至 T4 是任务编号，`deploy.task` 是动作处理模式。四任务对应的 π0.5 权重分别为 8k、12k、10k、6k。
+T1 至 T4 是任务编号，`deploy.task` 是动作处理模式。四任务对应的 π0.5 权重分别为 [6k](https://huggingface.co/KaiyueChen/pi05_task1_0902_6k)、12k、10k、6k。
 
-### T3 · Residual 消融
+### T1、T3 · 10 维 Residual
 
-在 `T3 residual` 后加 `--ablation` 和实验名。省略该选项选择四任务权重包的 Full，明确传入 `--ablation full` 才会选择与消融配对的基线。
+当前 `deploy.output_dim_per_arm` 为 10，夹爪也由 TR 修正。**T3 直接运行 `bash deploy/pi05/scripts/start_task.sh T3` 即使用简化版 Full**，启动日志中的 `frs_checkpoint` 应以 `TacFRS-TR07-residual-10d/T3/full/best` 结尾。T3 六组独立消融默认使用同配方重训的最佳权重，两种触觉刷新实验复用 Full。T1 沿用原权重。
+
+T2、T4 的预设残差权重和 Gate 对照使用 9 维，运行前将 `deploy.output_dim_per_arm` 设为 9。此时 T1、T3 可加 `--10d` 单次选择[10 维残差权重](deploy/pi05/README.md#t1t3-的-10-维残差权重)。
 
 ```bash
-bash deploy/pi05/scripts/start_task.sh T3 residual --ablation full --check
-bash deploy/pi05/scripts/start_task.sh T3 residual --ablation state_only --check
+bash deploy/pi05/scripts/start_task.sh T1 residual --10d --check
+bash deploy/pi05/scripts/start_task.sh T3 residual --10d --check
+
+# T3 全部消融的离线检查。实机部署只启动要运行的那一组。
+for name in loss_no_alignment loss_no_endpoint action_init state_only direct_residual random_action_cond full_frozen full_every_6; do
+  bash deploy/pi05/scripts/start_task.sh T3 residual --10d --ablation "$name" --check || break
+done
 ```
 
-可选 `full`、`action_init`、`direct_residual`、`state_only`、`random_action_cond`、`full_frozen`、`full_every_6`。每组执行参数均来自共享配置。旧的独立 YAML 是历史快照，直接加载会绕过当前共享设置。
+### 四任务 Residual 消融
+
+T1 至 T4 均可使用以下四个实验名。替换任务编号即可切换任务。`--check` 只检查本地资产，实际运行时去掉该选项，服务端使用 `--mode frs`。
+
+```bash
+bash deploy/pi05/scripts/start_task.sh T1 residual --ablation action_init --check
+bash deploy/pi05/scripts/start_task.sh T2 residual --ablation loss_no_alignment --check
+bash deploy/pi05/scripts/start_task.sh T3 residual --ablation state_only --check
+bash deploy/pi05/scripts/start_task.sh T4 residual --ablation loss_no_endpoint --check
+```
+
+两项损失消融都显示 `variant=full`，用启动日志中的 `ablation` 和 `frs_checkpoint` 区分。省略 `--ablation` 使用所选任务和维度的默认 Full。T3 另有历史实验，详见[权重与选项](deploy/pi05/README.md#四任务和消融)。
 
 ### 夹爪和右臂
 

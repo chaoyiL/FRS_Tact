@@ -18,24 +18,64 @@ from flax import nnx
 from deploy.pi05.deployment import make_server_config
 from deploy.pi05.frs_inference.decoder_checkpoint import load_checkpoint as load_deployment_checkpoint
 from deploy.pi05.frs_spec import SharedFRSSpec
-from deploy.pi05.run_task import DEFAULT_CONFIG, load_task_config
+from deploy.pi05.run_task import DEFAULT_CONFIG, load_task_config, prepare_task_config
+from tools.benchmark_pi05_tacfrs_latency import DEFAULT_CONFIG as LATENCY_CONFIG
+from tools.pi05_tacfrs_latency_backend import load_offline_config
 from train.pi05_frs.tools.prepare_tr07_ablation import T3_FULL, prepare
 from train.pi05_frs.tools.train_frs import DEFAULT_CONFIG as TRAIN_CONFIG, load_config, validate_config
 from train.pi05_frs.training import _matches_checkpoint, _metadata
 from train.pi05_frs.utils import checkpoint
+from train.pi05_frs.utils.objective_schema import endpoint_weight, time_alignment
 from utils.reversal import REVERSE_STEPS, require_reverse_steps
 from utils.tacfrs import TRSpec, TR_VARIANTS, checkpoint_extra
 from utils.tr_decoder import DecoderConfig, TactileConditionedFlowDecoder
 
 
 class TaskDeploymentTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # 四任务、shared 与历史变体的权重按 9D 选择，不能依赖现场正在用的 T3 维度。
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.config_9d = Path(tmp.name) / "tacfrs.yaml"
+        data = yaml.safe_load(DEFAULT_CONFIG.read_bytes())
+        data["deploy"]["output_dim_per_arm"] = 9
+        cls.config_9d.write_text(yaml.safe_dump(data))
+
+    def test_t1_source_and_norm_stats_follow_policy_and_override(self):
+        deploy = yaml.safe_load(DEFAULT_CONFIG.read_bytes())["deploy"]
+        deploy["output_dim_per_arm"] = 9
+        for policy in ("pi05", "residual", "gate", "shared"):
+            with self.subTest(policy=policy):
+                config = prepare_task_config(deploy, "T1", policy)
+                source = Path(config["checkpoint"])
+                expected = "pi05_task1_0902_8k" if policy == "shared" else "pi05_task1_0902_6k"
+                self.assertEqual(source.name, expected)
+                self.assertEqual(Path(config["norm_stats"]["dir"]), source / "assets")
+                self.assertEqual(config["norm_stats"]["asset_id"], "pick_0102")
+        override = Path("custom/pick")
+        config = prepare_task_config(deploy, "T1", "shared", source_checkpoint=override)
+        self.assertEqual(Path(config["checkpoint"]), override.absolute())
+        self.assertEqual(Path(config["norm_stats"]["dir"]), override.absolute() / "assets")
+
+    def test_offline_latency_uses_t3_shared_from_deployment_config(self):
+        self.assertEqual(LATENCY_CONFIG, DEFAULT_CONFIG)
+        offline = load_offline_config(self.config_9d.read_bytes())
+        self.assertEqual(offline, load_task_config(self.config_9d, "T3", "shared"))
+        self.assertEqual(offline["tr_version"], "shared-v1")
+        self.assertIsNone(offline["frs"]["max_normalized_residual_abs"])
+        deploy = yaml.safe_load(self.config_9d.read_bytes())["deploy"]
+        deploy["output_dim_per_arm"] = 10
+        with self.assertRaisesRegex(ValueError, "shared-v1 requires output_dim_per_arm=9"):
+            prepare_task_config(deploy, "T3", "shared")
+
     def test_reversal_steps_are_shared_and_independent_of_horizon(self):
         self.assertEqual(REVERSE_STEPS, 15)
         raw = yaml.safe_load(TRAIN_CONFIG.read_bytes())
         self.assertEqual(raw["train"]["action_cache"]["reverse_steps"], REVERSE_STEPS)
         self.assertEqual(raw["deploy"]["frs"]["reverse_steps"], REVERSE_STEPS)
         for policy in ("residual", "gate", "shared"):
-            config = load_task_config(DEFAULT_CONFIG, "T3", policy)
+            config = load_task_config(self.config_9d, "T3", policy)
             self.assertEqual(config["frs"]["reverse_steps"], REVERSE_STEPS)
             self.assertEqual(config["model"]["action_horizon"], 50)
         training = load_config(T3_FULL)
@@ -52,31 +92,76 @@ class TaskDeploymentTest(unittest.TestCase):
         training = load_config(TRAIN_CONFIG)
         validate_config(training, check_paths=False)
         deployment = load_task_config(DEFAULT_CONFIG, "T3")
-        for config in (training, deployment):
-            self.assertEqual(TRSpec.from_config(config), TRSpec("TR-07-residual", 1, 9))
+        full = TRSpec("TR-07-residual", 1, 10)
+        for config in (training, load_config(T3_FULL)):
+            self.assertEqual(TRSpec.from_config(config), full)
+            hp = config["frs_training"]
+            self.assertTrue(time_alignment(full, hp))
+            self.assertEqual(endpoint_weight(full, hp), 1.0)
+        self.assertEqual(TRSpec.from_config(deployment), full)
+        tasks = yaml.safe_load(DEFAULT_CONFIG.read_bytes())["deploy"]["tasks"]
+        root = Path(tasks["T3"]["residual_10d_root"])
+        self.assertEqual(Path(deployment["frs"]["checkpoint"]), root / "full/best")
+        self.assertTrue(str(root).endswith("/TacFRS-TR07-residual-10d/T3"))
         self.assertEqual(Path(training["frs_training"]["output"]).name, "tr07_residual")
 
     def test_task_policy_defaults_to_residual(self):
         for task in ("T1", "T2", "T3", "T4"):
             with self.subTest(task=task):
-                default = load_task_config(DEFAULT_CONFIG, task)
-                self.assertEqual(default, load_task_config(DEFAULT_CONFIG, task, "residual"))
+                default = load_task_config(self.config_9d, task)
+                self.assertEqual(default, load_task_config(self.config_9d, task, "residual"))
                 self.assertEqual(default["tr_version"], "TR-07-residual")
                 self.assertTrue(default["frs"]["checkpoint"].endswith(f"/{task}/residual/full/best"))
-                gate = load_task_config(DEFAULT_CONFIG, task, "gate")
+                gate = load_task_config(self.config_9d, task, "gate")
                 self.assertEqual(gate["tr_version"], "TR-07-gate")
                 self.assertTrue(gate["frs"]["checkpoint"].endswith(f"/{task}/gate/full/best"))
         for policy in ("tr04", "tr06"):
             with self.subTest(policy=policy), self.assertRaises(ValueError):
-                load_task_config(DEFAULT_CONFIG, "T3", policy)
+                load_task_config(self.config_9d, "T3", policy)
+
+    def test_generic_vision_and_tr07_share_control_frequency(self):
+        for task in ("T1", "T2", "T3", "T4"):
+            for policy, hz in (("residual", 30), ("gate", 30), ("pi05", 30), ("shared", 10)):
+                with self.subTest(task=task, policy=policy):
+                    config = load_task_config(self.config_9d, task, policy)
+                    msg = make_server_config(config, mode="pi05" if policy == "pi05" else "frs")
+                    self.assertEqual(msg["control_frequency"], hz)
+                    self.assertEqual((msg["steps_per_inference"], msg["action_horizon"]), (50, 50))
+                    self.assertNotIn("tr_frequency", msg)
+
+        deploy = yaml.safe_load(self.config_9d.read_bytes())["deploy"]
+        deploy["control"]["tr_frequency"] = 0
+        for policy in ("pi05", "residual", "gate"):
+            with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, "control_frequency"):
+                prepare_task_config(deploy, "T3", policy)
+
+    def test_manual_tilt_and_special_tasks_keep_independent_controls(self):
+        deploy = yaml.safe_load(self.config_9d.read_bytes())["deploy"]
+        deploy["control"].update(steps_per_inference=17, tr_frequency=24)
+        for options, hz, steps in (({"manual_tilt": True}, 10, 17), ({"manual_tilt_only": True}, 30, 5)):
+            with self.subTest(options=options):
+                config = prepare_task_config(deploy, "T1", "pi05", **options)
+                msg = make_server_config(config, mode="pi05")
+                self.assertEqual((msg["control_frequency"], msg["steps_per_inference"]), (hz, steps))
+
+        deploy["task"] = 1
+        self.assertEqual(prepare_task_config(deploy, "T1", "pi05")["control"]["control_frequency"], 10)
+        deploy["task1"] = dict(
+            approach_translation_gain=1., right_approach_translation_gain=1.,
+            translation_gain=1., rotation_gain=1., left_close_threshold=0.08,
+            left_reopen_threshold=0.1, right_close_threshold=0.105, right_reopen_threshold=0.115,
+        )
+        self.assertEqual(prepare_task_config(deploy, "T1", "residual")["control"]["control_frequency"], 10)
 
     def test_reload_shared_controls_without_writing_task_files(self):
-        source = yaml.safe_load(DEFAULT_CONFIG.read_text())
+        source = yaml.safe_load(self.config_9d.read_text())
         deploy = source["deploy"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "tacfrs.yaml"
             for held, steps in ((True, 15), (False, 37)):
-                deploy["control"].update(keep_gripper_open=held, steps_per_inference=steps)
+                deploy["control"].update(keep_gripper_open=held, steps_per_inference=steps, tr_frequency=24)
+                expected_control = dict(deploy["control"])
+                expected_control["control_frequency"] = expected_control.pop("tr_frequency")
                 deploy["connection"]["port"] = 27123
                 deploy["runtime"]["max_iterations"] = 4
                 data = yaml.safe_dump(source)
@@ -87,7 +172,8 @@ class TaskDeploymentTest(unittest.TestCase):
                             cfg = load_task_config(path, task, policy)
                             mode = "pi05" if policy == "pi05" else "frs"
                             wire = make_server_config(cfg, mode=mode)
-                            self.assertEqual(cfg["control"], deploy["control"])
+                            self.assertEqual(cfg["control"], expected_control)
+                            self.assertEqual(wire["control_frequency"], expected_control["control_frequency"])
                             self.assertEqual(cfg["connection"]["port"], 27123)
                             self.assertEqual(cfg["runtime"]["max_iterations"], 4)
                             self.assertEqual(wire["steps_per_inference"], steps)
@@ -101,15 +187,72 @@ class TaskDeploymentTest(unittest.TestCase):
                             else:
                                 self.assertNotIn("tr_version", cfg)
                 ablation = load_task_config(path, "T3", "residual", "state_only")
-                self.assertEqual(ablation["control"], deploy["control"])
+                self.assertEqual(ablation["control"], expected_control)
                 self.assertEqual(path.read_text(), data)
                 self.assertEqual(list(path.parent.iterdir()), [path])
 
-    def test_ablation_uses_its_own_weights_and_shared_controls(self):
-        base = load_task_config(DEFAULT_CONFIG, "T3", "residual")
-        for name in (*TR_VARIANTS, "full_frozen", "full_every_6"):
+    def test_four_task_ablations_select_best_by_experiment_name(self):
+        root = Path(yaml.safe_load(self.config_9d.read_bytes())["deploy"]["tasks"]["four_task_ablation_root"])
+        for task in ("T1", "T2", "T3", "T4"):
+            base = load_task_config(self.config_9d, task)
+            for name, variant in (
+                ("action_init", "action_init"), ("state_only", "state_only"),
+                ("loss_no_alignment", "full"), ("loss_no_endpoint", "full"),
+            ):
+                with self.subTest(task=task, name=name):
+                    cfg = load_task_config(self.config_9d, task, "residual", name)
+                    self.assertEqual(Path(cfg["frs"]["checkpoint"]), root / task / name / "best")
+                    self.assertEqual(cfg["tr_version"], "TR-07-residual")
+                    self.assertEqual(cfg["tr_variant"], variant)
+                    self.assertEqual(cfg["frs"]["tactile_refresh"], "live")
+                    self.assertEqual(cfg["control"], base["control"])
+                    self.assertEqual(cfg["checkpoint"], base["checkpoint"])
+        override = Path("custom/best")
+        cfg = load_task_config(self.config_9d, "T2", "residual", "loss_no_endpoint", frs_checkpoint=override)
+        self.assertEqual(Path(cfg["frs"]["checkpoint"]), override.absolute())
+
+    def test_10d_residual_selects_full_and_ablations_by_task(self):
+        deploy = yaml.safe_load(DEFAULT_CONFIG.read_bytes())["deploy"]
+        deploy["output_dim_per_arm"] = 10
+        for task, arms in (("T1", 2), ("T3", 1)):
+            base = load_task_config(DEFAULT_CONFIG, task)
+            root = Path(deploy["tasks"][task]["residual_10d_root"])
+            self.assertEqual(root.name, task)
+            names = [None, "full", "action_init", "state_only", "loss_no_alignment",
+                     "loss_no_endpoint", "full_frozen", "full_every_6"]
+            if task == "T3":
+                names.extend(["direct_residual", "random_action_cond"])
+            for name in names:
+                with self.subTest(task=task, name=name):
+                    cfg = load_task_config(DEFAULT_CONFIG, task, "residual", name, use_10d=True)
+                    self.assertEqual(cfg, prepare_task_config(deploy, task, "residual", name))
+                    variant = name if name in TR_VARIANTS else "full"
+                    self.assertEqual(TRSpec.from_config(cfg), TRSpec("TR-07-residual", arms, 10, variant))
+                    refresh = {"full_frozen": "frozen", "full_every_6": "every_6"}.get(name, "live")
+                    experiment = "full" if refresh != "live" else name or "full"
+                    self.assertEqual(Path(cfg["frs"]["checkpoint"]), root / experiment / "best")
+                    self.assertEqual(cfg["frs"]["tactile_refresh"], refresh)
+                    self.assertEqual(cfg["checkpoint"], base["checkpoint"])
+            self.assertEqual(load_task_config(DEFAULT_CONFIG, task), base)
+
+    def test_10d_never_uses_9d_weights_and_respects_explicit_checkpoint(self):
+        for task, name in (("T2", None), ("T4", "action_init"), ("T1", "direct_residual"),
+                           ("T1", "random_action_cond")):
+            with self.subTest(task=task, name=name), self.assertRaisesRegex(ValueError, "10 维"):
+                load_task_config(DEFAULT_CONFIG, task, "residual", name, use_10d=True)
+        for policy in ("pi05", "gate", "shared"):
+            with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, "--10d"):
+                load_task_config(DEFAULT_CONFIG, "T1", policy, use_10d=True)
+        override = Path("custom/best")
+        cfg = load_task_config(DEFAULT_CONFIG, "T3", use_10d=True, frs_checkpoint=override)
+        self.assertEqual(Path(cfg["frs"]["checkpoint"]), override.absolute())
+        self.assertEqual(cfg["output_dim_per_arm"], 10)
+
+    def test_t3_specific_ablations_keep_their_weights_and_shared_controls(self):
+        base = load_task_config(self.config_9d, "T3", "residual")
+        for name in ("full", "direct_residual", "random_action_cond", "full_frozen", "full_every_6"):
             with self.subTest(name=name):
-                cfg = load_task_config(DEFAULT_CONFIG, "T3", "residual", name)
+                cfg = load_task_config(self.config_9d, "T3", "residual", name)
                 variant = name if name in TR_VARIANTS else "full"
                 self.assertEqual(cfg["control"], base["control"])
                 self.assertEqual(cfg["tr_version"], "TR-07-residual")
@@ -120,7 +263,7 @@ class TaskDeploymentTest(unittest.TestCase):
                 self.assertEqual(cfg["frs"]["tactile_refresh"], refresh)
         for task, policy in (("T1", "residual"), ("T3", "pi05"), ("T3", "gate")):
             with self.assertRaises(ValueError):
-                load_task_config(DEFAULT_CONFIG, task, policy, "full")
+                load_task_config(self.config_9d, task, policy, "full")
 
 
 class TRSpecTest(unittest.TestCase):
@@ -264,9 +407,10 @@ class AblationConfigTest(unittest.TestCase):
     def test_bf16_can_change_at_resume_without_changing_the_recipe(self):
         config = load_config(T3_FULL)
         spec = TRSpec.from_config(config)
-        decoder = DecoderConfig(action_dim=9, action_horizon=50, tactile_window=10,
+        decoder = DecoderConfig(action_dim=spec.action_dim, action_horizon=50, tactile_window=10,
                                 num_tactile_tokens=2, state_dim=7, state_conditioning=True)
         hp = config["frs_training"]
+        hp.pop("bf16", None)
         original = {**spec.metadata, "training_configuration": copy.deepcopy(config)}
         hp["bf16"] = True
         validate_config(config, check_paths=False)
@@ -287,7 +431,9 @@ class AblationConfigTest(unittest.TestCase):
         cache = full["action_cache"]
         self.assertEqual((cache["num_train_episodes"], cache["num_val_episodes"]), (300, 35))
         hp = full["frs_training"]
-        self.assertEqual((hp["sampled_step_weight"], hp["aux_decode_weight"]), (0.5, 4.0))
+        self.assertNotIn("sampled_step_weight", hp)
+        self.assertNotIn("live_supervision", hp)
+        self.assertEqual(hp["aux_decode_weight"], 1.0)
         self.assertEqual((hp["aux_decode_steps"], hp["validation_steps"]), (10, 10))
         self.assertEqual((hp["seed"], hp["batch_size"], hp["epochs"], hp["eval_every"]), (42, 32, 40, 2))
         with tempfile.TemporaryDirectory() as tmp:
@@ -295,8 +441,8 @@ class AblationConfigTest(unittest.TestCase):
             old = copy.deepcopy(full)
             old["action_cache"]["reverse_steps"] = REVERSE_STEPS
             old_hp = old["frs_training"]
-            del old_hp["sampled_step_weight"], old_hp["live_supervision"]
-            old_hp.update(output=str(root / "full"), resume=True, resume_from=str(root / "previous"))
+            old_hp.update(output=str(root / "full"), resume=True, resume_from=str(root / "previous"),
+                          time_alignment=True)
             source = root / "full.yaml"
             source.write_text(yaml.safe_dump({"train": old}))
             paths = prepare(source)
@@ -306,7 +452,7 @@ class AblationConfigTest(unittest.TestCase):
                 config = load_config(path)
                 validate_config(config, check_paths=False)
                 expected = copy.deepcopy(full)
-                changes = {"live_supervision": "all"} if path.stem == "loss_no_alignment" else {"aux_decode_weight": 0.0}
+                changes = {"time_alignment": False} if path.stem == "loss_no_alignment" else {"aux_decode_weight": 0.0}
                 expected["frs_training"].update(output=str(root / path.stem), **changes)
                 self.assertEqual(config, expected)
             with self.assertRaises(FileExistsError):
@@ -314,50 +460,71 @@ class AblationConfigTest(unittest.TestCase):
             combined = prepare(T3_FULL, root / "combined", include_variants=True)
             self.assertEqual({p.stem for p in combined}, (TR_VARIANTS - {"full"}) | {p.stem for p in paths})
             for path in combined:
+                config = load_config(path)
+                training = config["frs_training"]
+                self.assertNotIn("sampled_step_weight", training)
+                self.assertNotIn("live_supervision", training)
+                self.assertIs(time_alignment(TRSpec.from_config(config), training), path.stem != "loss_no_alignment")
                 if path.stem in TR_VARIANTS:
-                    self.assertEqual(load_config(path)["tr_variant"], path.stem)
+                    self.assertEqual(config["tr_variant"], path.stem)
+
+    def test_single_condition_defaults_and_obsolete_keys(self):
+        cfg = load_config(T3_FULL)
+        hp = cfg["frs_training"]
+        hp.pop("aux_decode_weight")
+        for version, weight in (("TR-07-residual", 1.0), ("TR-07-gate", 4.0)):
+            cfg["tr_version"] = version
+            spec = TRSpec.from_config(cfg)
+            self.assertTrue(time_alignment(spec, hp))
+            self.assertEqual(endpoint_weight(spec, hp), weight)
+            for key, value in (("sampled_step_weight", 0.5), ("live_supervision", "all")):
+                with self.subTest(version=version, key=key), self.assertRaisesRegex(ValueError, key):
+                    validate_config({**cfg, "frs_training": {**hp, key: value}}, check_paths=False)
 
     def test_reject_invalid_or_combined_supervision(self):
         cfg = load_config(T3_FULL)
-        for version, variant, scope, weight in (
-            ("TR-07-residual", "full", "other", 4.0),
-            ("TR-07-residual", "full", "all", 0.0),
-            ("TR-07-residual", "action_init", "all", 4.0),
-            ("TR-07-residual", "direct_residual", "all", 4.0),
-            ("TR-07-gate", "full", "all", 4.0),
+        for version, variant, aligned, weight in (
+            ("TR-07-residual", "full", "false", 1.0),
+            ("TR-07-residual", "full", False, 0.0),
+            ("TR-07-residual", "action_init", False, 1.0),
+            ("TR-07-residual", "direct_residual", False, 1.0),
+            ("TR-07-gate", "full", False, 4.0),
         ):
             cfg.update(tr_version=version, tr_variant=variant)
-            cfg["frs_training"].update(live_supervision=scope, aux_decode_weight=weight)
-            with self.subTest(version=version, variant=variant, scope=scope, weight=weight):
-                with self.assertRaisesRegex(ValueError, "live_supervision"):
+            cfg["frs_training"].update(time_alignment=aligned, aux_decode_weight=weight)
+            with self.subTest(version=version, variant=variant, aligned=aligned, weight=weight):
+                with self.assertRaisesRegex(ValueError, "time_alignment"):
                     validate_config(cfg, check_paths=False)
 
-    def test_old_full_is_row_and_resume_never_crosses_objectives(self):
+    def test_resume_never_crosses_objectives_or_reuses_mixed_supervision(self):
         config = load_config(T3_FULL)
         spec = TRSpec.from_config(config)
         data = SimpleNamespace(
             pairs=SimpleNamespace(manifest={"action_dim": 10, "records_sha256": "paired", "configuration": {}}),
             tactile_window=10, history_stride=3,
         )
-        decoder = DecoderConfig(action_dim=9, action_horizon=50, tactile_window=10,
+        decoder = DecoderConfig(action_dim=spec.action_dim, action_horizon=50, tactile_window=10,
                                 num_tactile_tokens=2, state_dim=7, state_conditioning=True)
         groups = []
-        for scope, weight in (("row", 4.0), ("all", 4.0), ("row", 0.0)):
-            config["frs_training"].update(live_supervision=scope, aux_decode_weight=weight)
+        for aligned, weight in ((True, 1.0), (False, 1.0), (True, 0.0), (True, 4.0)):
+            config["frs_training"].update(time_alignment=aligned, aux_decode_weight=weight)
             extra = _metadata(config, data, spec)
-            self.assertEqual((extra["live_supervision"], extra["aux_decode_weight"]), (scope, weight))
+            self.assertEqual((extra["time_alignment"], extra["aux_decode_weight"]), (aligned, weight))
+            self.assertNotIn("sampled_step_weight", extra)
             groups.append(extra)
-        old = copy.deepcopy(groups[0])
-        del old["live_supervision"], old["aux_decode_weight"]
-        old_hp = old["training_configuration"]["frs_training"]
-        del old_hp["live_supervision"], old_hp["sampled_step_weight"]
-        for extra in [*groups, old]:
+        for extra in groups:
             saved = {"decoder_config": dataclasses.asdict(decoder), "extra_metadata": extra}
             spec.validate_checkpoint(saved)
-            expected = groups[0] if extra is old else extra
             for target in groups:
-                self.assertEqual(_matches_checkpoint(saved, decoder, target, spec), target == expected)
-        self.assertNotIn("live_supervision", old_hp)
+                self.assertEqual(_matches_checkpoint(saved, decoder, target, spec), target == extra)
+        old = copy.deepcopy(groups[-1])
+        for item in (old, old["training_configuration"]["frs_training"]):
+            del item["time_alignment"]
+            item.update(sampled_step_weight=0.5, live_supervision="row")
+        saved = {"decoder_config": dataclasses.asdict(decoder), "extra_metadata": old}
+        self.assertFalse(_matches_checkpoint(saved, decoder, groups[-1], spec))
+        self.assertTrue(_matches_checkpoint(saved, decoder, groups[-1], spec, evaluate=True))
+        self.assertFalse(_matches_checkpoint(saved, decoder, groups[0], spec, evaluate=True))
 
     def test_legacy_version_and_decoder_config_can_resume_same_objective(self):
         data = SimpleNamespace(
@@ -370,6 +537,7 @@ class AblationConfigTest(unittest.TestCase):
             with self.subTest(version=version):
                 config = load_config(T3_FULL)
                 config["tr_version"] = version
+                config["output_dim_per_arm"] = decoder.action_dim
                 spec = TRSpec.from_config(config)
                 extra = _metadata(config, data, spec)
                 legacy = copy.deepcopy(extra)

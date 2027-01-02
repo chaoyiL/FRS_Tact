@@ -4,7 +4,7 @@ train:
   tr_version: TR-07-residual
   tr_variant: full  # full / action_init / direct_residual / state_only / random_action_cond
   num_arms: 1
-  output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
+  output_dim_per_arm: 10  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
   checkpoint: checkpoints/model/pi05_task3_0830_1w
   allow_download: false
   datasets:
@@ -55,13 +55,12 @@ train:
     asset_id: insert_0102_train90
     use_quantile_norm: true
   frs_training:
-    # sampled_step_weight 缺省时，TR-07-residual 仅监督实时行（1.0），TR-07-gate 两路等权（0.5）。
-    # T3 残差版 full 的两项损失消融见 train/pi05_frs/configs/t3_residual_full.yaml。
-    # 两组均显式设置 sampled_step_weight: 0.5。L1 改 live_supervision: all（默认 row），L2 仅改 aux_decode_weight: 0。
+    # 默认只监督实时第 k 行。No Time Alignment 设置 time_alignment: false，仅用块首观测监督整块。
+    # No Endpoint 仅将 aux_decode_weight 改为 0。
     output: train/pi05_frs/outputs/insert02/tr07_residual
     tactile_window_divisor: 5
     history_stride: 3
-    aux_decode_weight: 4.0
+    aux_decode_weight: 1.0
     aux_decode_steps: 10
     aux_decode_solver: fireflow
     # TR-07-gate 的三段 Gate 参数。
@@ -91,13 +90,17 @@ train:
 # 部署独立读取此段。相对资产路径以本文件所在目录为基准。
 deploy:
   # 四任务入口默认选 residual（TR-07-residual），传 gate 时选对照组 TR-07-gate。
+  # shared 使用下方 shared_checkpoint（shared-v1）。离线延迟实验选择 T3 shared。
   # 各任务在这里选择资产和提示词，共用下方 control、connection、runtime 等参数。
   tasks:
     shared_checkpoint: ../checkpoints/model/4_ckpt
     tr07_root: ../checkpoints/model/TacFRS-TR07-four-tasks-d285331/checkpoints
+    four_task_ablation_root: ../checkpoints/model/TacFRS-TR07-residual-ablations/TR07-residual/four_tasks_20261230
     T1:
       num_arms: 2
-      checkpoint: ../checkpoints/model/pi05_task1_0902_8k
+      residual_10d_root: ../checkpoints/model/TacFRS-TR07-residual-ablations-10d/TR07-residual/t1_t3_dim10_20261230/T1
+      checkpoint: ../checkpoints/model/pi05_task1_0902_6k
+      shared_source_checkpoint: ../checkpoints/model/pi05_task1_0902_8k  # 4_ckpt 的 pick 源固定为 8k
       asset_id: pick_0102
       language_prompt: Firstly, use the left hand to pick up the blue tube, and then use the right hand to pick up the green tube.
     T2:
@@ -108,15 +111,17 @@ deploy:
     T3:
       num_arms: 1
       checkpoint: ../checkpoints/model/pi05_task3_0830_1w
+      # 简化版 Full 和六组同配方消融，每组使用 <实验名>/best。触觉刷新复用 Full。
+      residual_10d_root: ../checkpoints/model/TacFRS-TR07-residual-10d/T3
       asset_id: insert_0102_train90
       language_prompt: Firstly, use the hand to pick up the tube and then insert it back.
-      ablation_root: ../checkpoints/model/tr07_ablations/T3
+      ablation_root: ../checkpoints/model/tr07_ablations/T3  # T3 历史 9D Full、刷新实验和其余变体
     T4:
       num_arms: 1
       checkpoint: ../checkpoints/model/pi05_task4_0830_6k
       asset_id: press_0102
       language_prompt: Use the hand to press the button of the bread machine.
-  output_dim_per_arm: 9  # 9 由 VLA 提供夹爪，10 由 TR 修正夹爪
+  output_dim_per_arm: 10  # 9 由 VLA 提供夹爪。T1/T3 residual 可用 --10d 单次切换到 TR 修正夹爪。
   seed: 0
   num_steps: 10
   task: 0
@@ -173,7 +178,8 @@ deploy:
     no_state_obs_mode: false
   control:
     keep_gripper_open: false  # L 放行左爪，M 放行右臂移动，R 放行右爪。单右臂任务忽略 L。
-    control_frequency: 10.0
+    control_frequency: 10.0  # shared、专项保护和手动倾转接管。独立倾转测试使用 manual_tilt.test_control。
+    tr_frequency: 30.0  # task=0 的常规 pi05、residual 和 gate 共用动作频率（Hz）
     action_horizon: 50
     steps_per_inference: 50  # 每块执行前 N 步后重新推理，取值 1～50。预测长度保持 50。
   runtime:

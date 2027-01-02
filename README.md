@@ -18,9 +18,9 @@
 
 所有部署由客户端加载本地 YAML，连接后发送推理所需的任务、输入输出规格、动作频率和步数。机器人服务端不读取客户端文件，统一在 `vb3_robot_server/configs/camera_config.py` 的 `CameraConfig.devices` 指定左右腕设备。控制器频率、标定、夹爪、动作限幅与调度参数也只在服务端配置。模型权重、归一化文件和令牌路径留在客户端。
 
-[右臂 Insert 运行说明](deploy/pi05/README.md#右臂-insert)包含独立入口。原 `start_pi05_right.sh` 运行 Press。
+[右臂 Insert 运行说明](deploy/pi05/README.md#右臂-insert)使用四任务启动器。纯视觉插管选 `T3 pi05`，按键选 `T4 pi05`。
 
-π0.5 单任务 TacFRS 的 `train` 和 `deploy` 独立配置。默认训练单右臂，部署臂数由任务决定。默认每臂输出 9 维，夹爪沿用 VLA。详见[版本和动作通道](train/pi05_frs/README.md#版本和动作通道)。
+π0.5 单任务 TacFRS 的 `train` 和 `deploy` 独立配置。默认训练单右臂，[Residual Full](train/pi05_frs/README.md#两版-tr-07-的目标和时间对齐) 只监督实时观测对应的执行行，端点系数为 1。T3 默认部署 10 维 Full，夹爪也由 TR 修正。其他任务的可用权重见[部署说明](deploy/pi05/README.md#四任务和消融)。
 
 四任务共享 FRS 使用[独立的训练入口](train/pi05_frs/SHARED_FOUR_TASKS.md)，[部署时选择 `shared`](deploy/pi05/README.md#四任务共享-frs)。
 
