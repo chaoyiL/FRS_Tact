@@ -175,20 +175,16 @@ def _tokenizer_path(checkpoint: Path) -> Path:
     )
 
 
-def _make_offline_policy(config: Any, tokenizer_path: Path, timer: _StageTimer) -> Any:
+def _make_offline_policy(config: Any, tokenizer_path: Path) -> Any:
     """Use the deployment policy with an instance-local, cache-only tokenizer.
 
     The deployment constructor hardcodes a downloading tokenizer constructor.
     This small subclass builds its same model/transforms from local files, then
     inherits the actual input, sampling, normalization, and action methods.
     """
-    import jax
-    import jax.numpy as jnp
     import sentencepiece
-    from flax import nnx
 
     from deploy.pi05 import policy as policy_module
-    from deploy.pi05.utils import pi05_source_model as source
 
     class LocalTokenizer(policy_module.PaligemmaTokenizer):
         def __init__(self, max_len: int):
@@ -237,29 +233,6 @@ def _make_offline_policy(config: Any, tokenizer_path: Path, timer: _StageTimer) 
             self._rng = None
             self._rng_seed = None
 
-        def reverse_action_chunk(self, observation: Mapping[str, Any], task: str,
-                                 actions: Any, *, num_steps: int, solver: str) -> Any:
-            if timer.callback is None:
-                return super().reverse_action_chunk(observation, task, actions,
-                                                    num_steps=num_steps, solver=solver)
-            if solver not in {"euler", "fireflow", "slerpflow"}:
-                raise ValueError(f"unsupported reverse solver: {solver!r}")
-
-            def prepare():
-                prepared = self.prepare_observation(observation, task)
-                model_actions = jnp.asarray(actions, dtype=jnp.float32)
-                _, state = nnx.split(self.model)
-                cache = source._jitted_prefix(self.model)(state, prepared)
-                # Separate prefix encoding from the ODE clock. State is already
-                # resident; waiting on cache also waits for its observation inputs.
-                jax.block_until_ready((cache, model_actions))
-                return state, cache, model_actions
-
-            state, cache, model_actions = timer.call("reverse_preparation", prepare)
-            return timer.call("reverse_integration", lambda: source._jitted_reverse(
-                self.model, num_steps=num_steps, solver=solver
-            )(state, cache, jnp.asarray(model_actions, dtype=jnp.float32)))
-
     return OfflinePolicy()
 
 
@@ -279,8 +252,8 @@ class _OfflineBackend:
         # Assign wrappers only on these newly-created instances. Existing runtime
         # classes and deployment methods remain untouched.
         for target, method, stage in (
-            (self.policy, "predict_action_chunk", "source_sampling"),
-            (self.policy, "reverse_action_chunk", "reverse_total"),
+            (self.policy, "_sample_with_prefix", "source_sampling"),
+            (self.policy, "_reverse_with_prefix", "reverse_integration"),
             (self.runtime, "_encode_observation", "tactile_encode"),
             (self.runtime, "_infer_action_chunk", "revision_network"),
         ):
@@ -333,11 +306,15 @@ class _OfflineBackend:
 
 
 def load_offline_config(payload: bytes) -> dict[str, Any]:
-    """离线计时与部署使用同一配置解析入口。"""
+    """统一配置使用 T3 shared，显式展开的部署配置沿用其自身设置。"""
     import yaml
     from deploy.pi05.deployment import prepare_deployment_config
+    from deploy.pi05.run_task import prepare_task_config
 
-    return prepare_deployment_config(yaml.safe_load(payload)["deploy"], "frs")
+    deploy = yaml.safe_load(payload)["deploy"]
+    if "tasks" in deploy:
+        return prepare_task_config(deploy, "T3", "shared")
+    return prepare_deployment_config(deploy, "frs")
 
 
 def create_backend(config_path: Path | str, stage_callback: StageCallback | None = None,
@@ -384,10 +361,13 @@ def create_backend(config_path: Path | str, stage_callback: StageCallback | None
     config["frs"]["tactile_encoder_checkpoint"] = str(encoder_checkpoint)
     policy_config = make_policy_config(config, path, relative_to_config=True)
     sample_steps = int(config.get("num_steps", 10))
+    spec = deployment_spec(config)
+    if not spec.uses_reverse:
+        raise ValueError("This benchmark requires a variant with reverse integration.")
     with jax.default_device(device):
-        policy = _make_offline_policy(policy_config, tokenizer, timer)
+        policy = _make_offline_policy(policy_config, tokenizer)
         runtime = FRSRuntime(
-            config["frs"], spec=deployment_spec(config), config_path=path,
+            config["frs"], spec=spec, config_path=path,
             policy=policy, source_sample_steps=sample_steps,
             gripper_hysteresis=parse_gripper_hysteresis_config(config),
             task=parse_task_switch(config), task1_motion_gain=parse_task1_motion_gain_config(config),
@@ -438,10 +418,10 @@ def create_backend(config_path: Path | str, stage_callback: StageCallback | None
         "history_stride": runtime.config.history_stride,
         "revision_network_semantics": "full TacFRS decode solver, not a single velocity forward",
         "velocity_evaluations_per_revision": steps + 1 if solver == "fireflow" else steps,
-        "source_sampling_semantics": "deployment predict_action_chunk, including observation preparation and source prefix encoding",
-        "reverse_total_semantics": "deployment reverse_action_chunk, including observation preparation, prefix encoding, and reverse integration",
-        "reverse_preparation_semantics": "observation preparation, model state split, and synchronized source prefix encoding",
-        "reverse_integration_semantics": "existing _jitted_reverse solver invocation with a prepared prefix cache and synchronized output",
+        "source_sampling_semantics": "observation preparation, shared prefix encoding and deployment sampling",
+        "reverse_total_semantics": "same measurement as reverse_integration; no additional prefix preparation",
+        "reverse_preparation_semantics": "no separate stage; the prefix is reused from source_sampling",
+        "reverse_integration_semantics": "deployment reversal on the sampling prefix, synchronized through completion",
         "tactile_encode_semantics": "deployment _encode_observation, including image preprocessing and encoder device transfer",
         "stage_timing_enabled": stage_callback is not None,
         "offline_only": True,

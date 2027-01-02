@@ -22,7 +22,7 @@ from typing import Any
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG = PROJECT_ROOT / "configs/tacfrs_shared.yaml"
+DEFAULT_CONFIG = PROJECT_ROOT / "configs/tacfrs.yaml"
 DEFAULT_OBSERVATIONS = (
     PROJECT_ROOT / "deploy/pi05/outputs/observations"
 )
@@ -78,8 +78,12 @@ class StageRecorder:
 
     def finish(self) -> dict[str, Any]:
         self._active = False
+        totals = {f"{name}_ms": sum(values) for name, values in self._stages.items()}
+        # 复用采样前缀后，反演没有单独的准备阶段。保留报告的总耗时列。
+        if "reverse_integration_ms" in totals:
+            totals.setdefault("reverse_total_ms", totals["reverse_integration_ms"])
         return {
-            **{f"{name}_ms": sum(values) for name, values in self._stages.items()},
+            **totals,
             "stage_call_counts": {name: len(values) for name, values in self._stages.items()},
         }
 
@@ -277,7 +281,7 @@ def _markdown_report(report: dict[str, Any]) -> str:
         "No robot connection or action execution is used.", "",
         "All times are synchronized wall-clock milliseconds; warmup is excluded.",
         "`revision_network` is the full TacFRS solver invocation, not a single velocity forward.",
-        "Nested stages overlap: reverse_total includes reverse_preparation and reverse_integration.", "",
+        "The prefix is encoded during sampling. With prefix reuse, reverse_total and reverse_integration report the same measurement.", "",
     ]
     for mode, summary in report["modes"].items():
         lines.extend([
@@ -325,7 +329,8 @@ def write_report(report: dict[str, Any], output_dir: Path) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Pi0.5 + TacFRS deployment YAML (read only)")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
+                        help="Pi0.5 + TacFRS deployment YAML (uses T3 shared for multi-task configs)")
     parser.add_argument("--observations", type=Path, default=DEFAULT_OBSERVATIONS, help="saved session or step_###### directory")
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--chunks", type=int, default=10, help="measured chunks per mode")

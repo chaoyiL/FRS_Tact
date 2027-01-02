@@ -17,7 +17,12 @@ from lerobot.policies.pi05_jax.pi0_config import Pi0Config
 from lerobot.policies.pi05_jax.policies.pick_tube_policy import PickTubeInputs
 from lerobot.policies.pi05_jax.policy_config import load_norm_stats, load_pi0, resolve_checkpoint
 from lerobot.policies.pi05_jax.tokenizer import PaligemmaTokenizer
-from .utils.pi05_source_model import reverse_integrate_actions
+from .utils.pi05_source_model import (
+    reverse_actions_with_prefix,
+    reverse_integrate_actions,
+    sample_actions_with_prefix,
+    validate_reverse_config,
+)
 
 
 def _stats_dim(stats: NormStats) -> int:
@@ -217,6 +222,22 @@ class Pi05RemotePolicy:
         """离线提取单次双臂观测的就绪特征，返回 float32 (2, 4116)。"""
         return self.extract_readiness_batch([observation], task)[0]
 
+    def _next_sample_rng(self, seed: int) -> jax.Array:
+        if self._rng is None:
+            self._rng = jax.random.key(seed)
+            self._rng_seed = int(seed)
+        elif int(seed) != self._rng_seed:
+            raise ValueError(
+                f"pi0.5 inference seed changed from {self._rng_seed} to {seed} after sampling started"
+            )
+        self._rng, sample_rng = jax.random.split(self._rng)
+        return sample_rng
+
+    def _check_action_shape(self, actions: jax.Array) -> None:
+        expected = (1, self.config.action_horizon, self.config.action_dim)
+        if actions.shape != expected:
+            raise ValueError(f"pi0.5 action must have shape {expected}, got {actions.shape}")
+
     def _predict_action_chunk(
         self,
         observation: Mapping[str, Any],
@@ -231,14 +252,7 @@ class Pi05RemotePolicy:
         if with_readiness:
             self._check_readiness_profile()
         prepared = self.prepare_observation(observation, task)
-        if self._rng is None:
-            self._rng = jax.random.key(seed)
-            self._rng_seed = int(seed)
-        elif int(seed) != self._rng_seed:
-            raise ValueError(
-                f"pi0.5 inference seed changed from {self._rng_seed} to {seed} after sampling started"
-            )
-        self._rng, sample_rng = jax.random.split(self._rng)
+        sample_rng = self._next_sample_rng(seed)
         if with_readiness:
             actions, features = self._sample_actions(
                 sample_rng, prepared, num_steps=num_steps, return_readiness=True
@@ -246,9 +260,7 @@ class Pi05RemotePolicy:
         else:
             actions = self._sample_actions(sample_rng, prepared, num_steps=num_steps)
             features = None
-        expected = (1, self.config.action_horizon, self.config.action_dim)
-        if actions.shape != expected:
-            raise ValueError(f"pi0.5 action must have shape {expected}, got {actions.shape}")
+        self._check_action_shape(actions)
         return actions, None if features is None else self._readiness_numpy(features, 1)[0]
 
     def predict_action_chunk(
@@ -278,6 +290,57 @@ class Pi05RemotePolicy:
         )
         assert features is not None
         return actions, features
+
+    def _sample_with_prefix(
+        self,
+        observation: Mapping[str, Any],
+        task: str,
+        *,
+        seed: int,
+        num_steps: int,
+    ) -> tuple[jax.Array, Any, Any]:
+        if num_steps <= 0:
+            raise ValueError("num_steps must be positive")
+        prepared = self.prepare_observation(observation, task)
+        sample_rng = self._next_sample_rng(seed)
+        actions, state, cache = sample_actions_with_prefix(
+            self.model, prepared, sample_rng, num_steps=num_steps
+        )
+        self._check_action_shape(actions)
+        return actions, state, cache
+
+    def _reverse_with_prefix(
+        self,
+        actions: jax.Array,
+        state: Any,
+        cache: Any,
+        *,
+        reverse_steps: int,
+        reverse_solver: str,
+    ) -> jax.Array:
+        return reverse_actions_with_prefix(
+            self.model, actions, state, cache, num_steps=reverse_steps, solver=reverse_solver
+        )
+
+    def predict_and_reverse_action_chunk(
+        self,
+        observation: Mapping[str, Any],
+        task: str,
+        *,
+        seed: int,
+        num_steps: int,
+        reverse_steps: int,
+        reverse_solver: str,
+    ) -> tuple[jax.Array, jax.Array]:
+        """共享一次观测前缀，返回归一化动作和反演得到的模型空间噪声。"""
+        validate_reverse_config(reverse_steps, reverse_solver)
+        actions, state, cache = self._sample_with_prefix(
+            observation, task, seed=seed, num_steps=num_steps
+        )
+        x_base = self._reverse_with_prefix(
+            actions, state, cache, reverse_steps=reverse_steps, reverse_solver=reverse_solver
+        )
+        return actions, x_base
 
     def reverse_action_chunk(
         self,

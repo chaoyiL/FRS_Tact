@@ -6,9 +6,8 @@ Kept separate from the repository's SmolVLA source-model adapter so this deploym
 does not import the SmolVLA model stack. It only shares the base-model-agnostic reverse ODE
 solvers in `utils/integration.py`.
 
-The caching/jit pattern below follows
-`lerobot.policies.pi05_jax.nnx_utils.module_jit`'s documented technique (split state outside jit,
-merge inside), but has not been run.
+The caching/jit pattern follows `lerobot.policies.pi05_jax.nnx_utils.module_jit`'s documented
+technique: split state outside jit, merge inside.
 """
 
 from __future__ import annotations
@@ -34,7 +33,13 @@ ReverseSolver = Literal["euler", "fireflow", "slerpflow"]
 # Deliberately hold no reference to any `Pi0` (nor to its weights) -- see `_cache_key`.
 _PREFIX_CACHE: dict[tuple, Any] = {}
 _SAMPLE_CACHE: dict[tuple, Any] = {}
+_SAMPLE_FROM_RNG_CACHE: dict[tuple, Any] = {}
 _REVERSE_CACHE: dict[tuple, Any] = {}
+_REVERSE_SOLVERS = {
+    "euler": euler_integrate_velocity,
+    "fireflow": fireflow_integrate_velocity,
+    "slerpflow": slerpflow_integrate_velocity,
+}
 
 
 def _cache_key(model: Pi0, *extra: Any) -> tuple:
@@ -100,17 +105,45 @@ def _jitted_sample(model: Pi0, *, num_steps: int):
     return jitted
 
 
-def _jitted_reverse(model: Pi0, *, num_steps: int, solver: ReverseSolver):
+def _jitted_sample_from_rng(model: Pi0, *, num_steps: int):
+    """保留 Pi0.sample_actions 的噪声生成和时间累加，避免按步号重算 t 造成舍入差异。"""
+    cache_key = _cache_key(model, num_steps)
+    jitted = _SAMPLE_FROM_RNG_CACHE.get(cache_key)
+    if jitted is None:
+        graphdef, _ = nnx.split(model)
+        action_shape = (model.action_horizon, model.action_dim)
+
+        @jax.jit
+        def jitted(state: nnx.State, cache: Pi0PrefixCache, rng: jax.Array) -> jax.Array:
+            merged = nnx.merge(graphdef, state)
+            batch_size = cache.observation.state.shape[0]
+            noise = jax.random.normal(rng, (batch_size, *action_shape))
+            dt = -1.0 / num_steps
+
+            def step(carry):
+                x_t, time = carry
+                velocity = _frs.denoise_step(merged, cache, x_t, jnp.broadcast_to(time, batch_size))
+                return x_t + dt * velocity, time + dt
+
+            return jax.lax.while_loop(lambda carry: carry[1] >= -dt / 2, step, (noise, 1.0))[0]
+
+        _SAMPLE_FROM_RNG_CACHE[cache_key] = jitted
+    return jitted
+
+
+def validate_reverse_config(num_steps: int, solver: ReverseSolver) -> None:
+    """在消耗采样随机数之前拒绝非法反演配置。"""
     require_reverse_steps(num_steps)
+    if solver not in _REVERSE_SOLVERS:
+        raise ValueError(f"solver must be one of {tuple(_REVERSE_SOLVERS)}, got {solver!r}.")
+
+
+def _jitted_reverse(model: Pi0, *, num_steps: int, solver: ReverseSolver):
+    validate_reverse_config(num_steps, solver)
     cache_key = _cache_key(model, num_steps, solver)
     jitted = _REVERSE_CACHE.get(cache_key)
     if jitted is None:
-        if solver == "euler":
-            integrate = euler_integrate_velocity
-        elif solver == "fireflow":
-            integrate = fireflow_integrate_velocity
-        else:
-            integrate = slerpflow_integrate_velocity
+        integrate = _REVERSE_SOLVERS[solver]
         graphdef, _ = nnx.split(model)
 
         @jax.jit
@@ -132,6 +165,37 @@ def build_prefix_cache(model: Pi0, observation: Observation) -> Pi0PrefixCache:
     return _jitted_prefix(model)(state, observation)
 
 
+def sample_actions_with_prefix(
+    model: Pi0,
+    observation: Observation,
+    rng: jax.Array,
+    *,
+    num_steps: int,
+) -> tuple[jax.Array, nnx.State, Pi0PrefixCache]:
+    """Sample with the online Pi0 RNG semantics and retain the prefix for reversal."""
+    if num_steps <= 0:
+        raise ValueError("num_steps must be positive")
+    _, state = nnx.split(model)
+    cache = _jitted_prefix(model)(state, observation)
+    actions = _jitted_sample_from_rng(model, num_steps=num_steps)(state, cache, rng)
+    return actions, state, cache
+
+
+def reverse_actions_with_prefix(
+    model: Pi0,
+    actions: jax.Array,
+    state: nnx.State,
+    cache: Pi0PrefixCache,
+    *,
+    num_steps: int,
+    solver: ReverseSolver,
+) -> jax.Array:
+    """Reverse model-space actions using the prefix built for their sampling."""
+    return _jitted_reverse(model, num_steps=num_steps, solver=solver)(
+        state, cache, jnp.asarray(actions, dtype=jnp.float32)
+    )
+
+
 def sample_and_reverse(
     model: Pi0,
     observation: Observation,
@@ -143,20 +207,16 @@ def sample_and_reverse(
 ) -> tuple[jax.Array, jax.Array]:
     """One shared prefix encode, then sample t:1->0 and reverse t:0->1. Mirrors
     utils/source_model.py:sample_and_reverse for SmolVLA."""
-    require_reverse_steps(reverse_steps)
+    reverse = _jitted_reverse(model, num_steps=reverse_steps, solver=solver)
     if sample_steps <= 0:
         raise ValueError("sample_steps must be positive.")
-    if solver not in ("euler", "fireflow", "slerpflow"):
-        raise ValueError(
-            f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}."
-        )
 
     # Split once and reuse for all three calls -- `nnx.split` walks the whole module graph, so
     # doing it per call would repeat that work three times per batch for no benefit.
     _, state = nnx.split(model)
     cache = _jitted_prefix(model)(state, observation)
     predicted = _jitted_sample(model, num_steps=sample_steps)(state, cache, noise)
-    x_base = _jitted_reverse(model, num_steps=reverse_steps, solver=solver)(state, cache, predicted)
+    x_base = reverse(state, cache, predicted)
     return predicted, x_base
 
 
@@ -169,13 +229,7 @@ def reverse_integrate_actions(
     solver: ReverseSolver = "euler",
 ) -> jax.Array:
     """Integrate model-space actions from data time t=0 to base noise time t=1."""
-    require_reverse_steps(num_steps)
-    if solver not in ("euler", "fireflow", "slerpflow"):
-        raise ValueError(
-            f"solver must be 'euler', 'fireflow', or 'slerpflow', got {solver!r}."
-        )
+    reverse = _jitted_reverse(model, num_steps=num_steps, solver=solver)
     _, state = nnx.split(model)
     cache = _jitted_prefix(model)(state, observation)
-    return _jitted_reverse(model, num_steps=num_steps, solver=solver)(
-        state, cache, jnp.asarray(actions, dtype=jnp.float32)
-    )
+    return reverse(state, cache, jnp.asarray(actions, dtype=jnp.float32))

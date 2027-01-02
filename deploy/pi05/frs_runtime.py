@@ -24,13 +24,12 @@ from .frs_config import (
     Task1MotionGainConfig,
     parse_reverse_steps,
 )
-from .frs_inference.decoder import decode_actions
+from .frs_inference.decoder import make_frozen_decoder
 from .frs_inference.decoder_checkpoint import load_checkpoint as load_frs_checkpoint
 from .frs_inference.encoder_checkpoint import load_tactile_encoder
 from .frs_inference.encoder_config import tactile_clip_config_from_dict
 from .frs_inference.preprocess import parse_image_to_unit
 from .frs_inference.resnet import encode_resnet18
-from .frs_inference.shared import infer_shared_actions
 from .frs_inference.tactile import resolve_tactile_window, tactile_change_from_tokens
 from .frs_spec import SharedFRSSpec
 
@@ -527,6 +526,10 @@ class FRSRuntime:
 
         self._encode_tactile = jax.jit(encode_external)
         self._validate_contract(source_sample_steps=source_sample_steps)
+        self._infer_action_chunk = make_frozen_decoder(
+            self.model, spec, num_steps=self.config.decode_steps, solver=self.config.decode_solver,
+            active_wrists=self.active_wrists,
+        )
         decoder = self.model.config
         self.history = TactileHistory(
             window=int(decoder.tactile_window),
@@ -675,68 +678,6 @@ class FRSRuntime:
             raise ValueError(f"normalized FRS state must be finite with shape {expected}")
         return normalized
 
-    def _decode_action_chunk(
-        self,
-        x_base: Any,
-        tactile: Any,
-        *,
-        state: jax.Array | None,
-        plan: jax.Array | None = None,
-    ) -> jax.Array:
-        kwargs: dict[str, Any] = {}
-        if plan is not None:
-            kwargs["plan"] = plan
-        if state is not None:
-            kwargs["state"] = state
-        return decode_actions(
-            self.model,
-            x_base,
-            tactile,
-            num_steps=self.config.decode_steps,
-            solver=self.config.decode_solver,
-            **kwargs,
-        )
-
-    def _infer_action_chunk(
-        self,
-        x_base: Any,
-        tactile: Any,
-        *,
-        frozen_endpoint: Any,
-        state: jax.Array | None,
-    ) -> jax.Array:
-        if isinstance(self.spec, SharedFRSSpec):
-            # Map the full native latent before TR channel selection. Grippers
-            # are restored by _validated_decoded, as in the 9D TR paths.
-            decoded = infer_shared_actions(
-                self.model, x_base, tactile,
-                active_wrists=self.active_wrists,
-                predicted_action=frozen_endpoint,
-                num_steps=self.config.decode_steps,
-                solver=self.config.decode_solver,
-            )
-            return decoded
-        indices = jnp.asarray(self.spec.indices, dtype=jnp.int32)
-        endpoint = jnp.asarray(frozen_endpoint, dtype=jnp.float32)
-        compact_endpoint = jnp.take(endpoint, indices, axis=-1)
-        if not self.spec.uses_tactile:
-            tactile = None
-        if not self.spec.uses_flow:
-            executed = self.model.predict_direct_residual(compact_endpoint, tactile, state, None)
-        else:
-            compact_base = jnp.take(jnp.asarray(x_base, dtype=jnp.float32), indices, axis=-1)
-            kwargs = {"state": state}
-            if self.spec.uses_plan_condition:
-                kwargs["plan"] = compact_endpoint
-            executed = self._decode_action_chunk(compact_base, tactile, **kwargs)
-        if executed.shape != compact_endpoint.shape:
-            raise ValueError(
-                f"TacFRS compact output must have shape {compact_endpoint.shape}, got {executed.shape}"
-            )
-        if self.spec.predicts_delta:
-            executed = compact_endpoint + executed
-        return endpoint.at[..., indices].set(executed)
-
     @staticmethod
     def _readonly(value: Any) -> np.ndarray:
         array = np.array(jax.device_get(value), dtype=np.float32, copy=True)
@@ -785,33 +726,41 @@ class FRSRuntime:
         self._vla_translation_latched = (False, False)
         self._clear_chunk_state()
 
-    def _reverse_or_vla_base(
+    def _prepare_action_chunk(
         self,
         observation: Mapping[str, Any],
         task: str,
-        normalized: Any,
         *,
-        noise_key: str = "warmup",
-    ) -> Any:
+        seed: int,
+        num_steps: int,
+        noise_key: str,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """预热与正式推理共用采样、反演和数组转换，避免首步因分片不同再次编译。"""
+        if self.spec.uses_reverse:
+            normalized, x_base = self.policy.predict_and_reverse_action_chunk(
+                observation, task, seed=seed, num_steps=num_steps,
+                reverse_steps=self.config.reverse_steps, reverse_solver=self.config.reverse_solver,
+            )
+            return (
+                self._model_chunk(normalized, name="normalized pi0.5 actions"),
+                self._model_chunk(x_base, name="reverse-flow base"),
+            )
+
+        normalized = self.policy.predict_action_chunk(observation, task, seed=seed, num_steps=num_steps)
+        endpoint = self._model_chunk(normalized, name="normalized pi0.5 actions")
         if self.spec.tr_variant == "random_action_cond":
-            # A separate, reproducible stream for each trial and chunk.  Only
-            # compact TR channels contain noise; padding never enters the model.
+            # 独立的随机流只填充 TR 通道，不消耗源策略的随机数。
             material = f"tacfrs-noise:{self.config.noise_seed}:{self.config.noise_trial_id}:{noise_key}".encode()
-            seed = int.from_bytes(hashlib.sha256(material).digest()[:16], "little")
-            result = np.zeros(np.shape(normalized), dtype=np.float32)
+            noise_seed = int.from_bytes(hashlib.sha256(material).digest()[:16], "little")
+            x_base = np.zeros_like(endpoint)
             indices = np.asarray(self.spec.indices, dtype=np.intp)
-            noise = np.random.default_rng(seed).standard_normal(result.shape[:-1] + (len(indices),), dtype=np.float32)
-            result[..., indices] = noise
-            return result
-        if not self.spec.uses_reverse:
-            return normalized
-        return self.policy.reverse_action_chunk(
-            observation,
-            task,
-            normalized,
-            num_steps=self.config.reverse_steps,
-            solver=self.config.reverse_solver,
-        )
+            noise = np.random.default_rng(noise_seed).standard_normal(
+                endpoint.shape[:-1] + (len(indices),), dtype=np.float32
+            )
+            x_base[..., indices] = noise
+            x_base.setflags(write=False)
+            return endpoint, x_base
+        return endpoint, endpoint
 
     def warmup(
         self,
@@ -823,11 +772,12 @@ class FRSRuntime:
     ) -> None:
         if self._episode_baseline is None:
             raise RuntimeError("reset_episode must be called before warmup")
-        normalized = self.policy.predict_action_chunk(observation, task, seed=seed, num_steps=sample_steps)
-        x_base = self._reverse_or_vla_base(observation, task, normalized)
+        normalized, x_base = self._prepare_action_chunk(
+            observation, task, seed=seed, num_steps=sample_steps, noise_key="warmup"
+        )
         state = self._normalized_state(observation)
         decoded = self._infer_action_chunk(
-            x_base,
+            jnp.asarray(x_base, dtype=jnp.float32),
             jnp.asarray(self.history.window_tokens()[None, ...]),
             frozen_endpoint=normalized,
             state=state,
@@ -848,10 +798,9 @@ class FRSRuntime:
         if self._active_chunk_id is not None:
             raise RuntimeError(f"active chunk {self._active_chunk_id} must be ended first")
         started = time.time()
-        normalized = self.policy.predict_action_chunk(observation, task, seed=seed, num_steps=num_steps)
-        x_base = self._reverse_or_vla_base(observation, task, normalized, noise_key=f"chunk:{chunk_id}")
-        normalized_array = self._model_chunk(normalized, name="normalized pi0.5 actions")
-        x_base_array = self._model_chunk(x_base, name="reverse-flow base")
+        normalized_array, x_base_array = self._prepare_action_chunk(
+            observation, task, seed=seed, num_steps=num_steps, noise_key=f"chunk:{chunk_id}"
+        )
         robot_actions = self._readonly(self.policy.unnormalize_actions(normalized_array))
         expected_robot = (
             1,

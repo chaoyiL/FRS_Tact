@@ -51,6 +51,7 @@ def _immutable(value: Any) -> np.ndarray:
 
 
 def _chunk_trace(ready: FRSChunkReady) -> dict[str, Any]:
+    # VB3 严格校验 v2 的字段集合，额外的消融信息会导致整块原始动作被丢弃。
     return {
         "version": 2,
         "kind": "frs_chunk",
@@ -60,11 +61,6 @@ def _chunk_trace(ready: FRSChunkReady) -> dict[str, Any]:
         "x_base": _immutable(ready.x_base),
         "prediction_started_at": ready.prediction_started_at,
         "prediction_finished_at": ready.prediction_finished_at,
-        "tr_version": ready.tr_version,
-        "tr_variant": ready.tr_variant,
-        "uses_flow": ready.uses_flow,
-        "noise_seed": ready.noise_seed,
-        "noise_trial_id": ready.noise_trial_id,
     }
 
 
@@ -85,12 +81,6 @@ def _steer_trace(
         # 与下发指令一致，单右臂只记录受控的后 10 维。
         "selected_action": _immutable(wire_action[-len(result.selected_action):]),
         "tactile_sequence_length": result.tactile_sequence_length,
-        "tactile_refresh": result.tactile_refresh,
-        "tactile_index": result.tactile_index,
-        "tactile_refreshed": result.tactile_refreshed,
-        "state_index": result.state_index,
-        "monotonic_time": result.monotonic_time,
-        "missing_action_indices": list(result.missing_action_indices),
         "encode_started_at": result.encode_started_at,
         "encode_finished_at": result.encode_finished_at,
         "decode_started_at": result.decode_started_at,
@@ -125,6 +115,13 @@ def _prepare_frs_observation(
     )
 
 
+def _chunk_hz(times: list[float]) -> str:
+    """按块内首尾时刻（秒）统计频率，短块只有一次采样时无间隔。"""
+    if len(times) < 2 or times[-1] <= times[0]:
+        return "n/a"
+    return f"{(len(times) - 1) / (times[-1] - times[0]):.2f}"
+
+
 def run_frs_loop(
     bridge: RobotBridgeClient,
     frs: FRSRuntime,
@@ -152,31 +149,37 @@ def run_frs_loop(
             raise RuntimeError("server and pi0.5 action horizons do not match")
         if previous_chunk_id is not None and start.chunk_id <= previous_chunk_id:
             raise RuntimeError("FRS chunk ids must be strictly increasing")
-        submit_observation(
-            saver,
-            completed + 1,
-            start.obs_seq,
-            start.observation,
-            logger=LOGGER,
-        )
         observation = _prepare_frs_observation(
             start.observation, frs.policy, image_keys
         )
         ready = frs.begin_chunk(
             start.chunk_id, observation, task, seed=seed, num_steps=sample_steps
         )
+        # 先通知服务端采集首个 TR 新帧，再复制块首图像交给后台保存。
         bridge.send_frs_chunk_ready(start.obs_seq, start.chunk_id, _safe_trace(_chunk_trace, ready))
+        submit_observation(
+            saver, completed + 1, start.obs_seq, start.observation, frs_chunk=ready, logger=LOGGER
+        )
         print(f"[client] FRS chunk {start.chunk_id} ready")
         if replan_pending:
             print("[gripper] 新观测已完成规划，右臂已恢复策略控制。", flush=True)
             replan_pending = False
         sent_actions: dict[int, tuple[np.ndarray, dict[str, Any]]] = {}
+        steer_times: list[float] = []
+        scheduled_times: dict[int, float] = {}
         while True:
             message = bridge.receive_frs_message(observation_timeout_s)
             if isinstance(message, FRSChunkEnd):
                 if message.chunk_id != start.chunk_id:
                     raise RuntimeError("FRSChunkEnd does not match the active chunk")
                 frs.end_chunk(start.chunk_id)
+                print(
+                    f"[client] FRS chunk {start.chunk_id} reason={message.reason} "
+                    f"tr_hz={_chunk_hz(steer_times)} "
+                    f"scheduled_hz={_chunk_hz(list(scheduled_times.values()))} "
+                    f"scheduled={message.scheduled_count}/{len(steer_times)} stale={message.stale_count}",
+                    flush=True,
+                )
                 previous_chunk_id = start.chunk_id
                 completed += 1
                 break
@@ -194,6 +197,7 @@ def run_frs_loop(
                 raise RuntimeError(f"FRS selected action must have shape {expected}, got {action.shape}")
             # 重试时动作与重规划请求必须一起复用。
             if message.request_id not in sent_actions:
+                steer_times.append(time.monotonic())
                 right_arm_mode = commands.poll()
                 # 若 M 所在步被拒绝，本块后续请求仍锁定右臂并请求重规划。
                 if replan_pending:
@@ -223,8 +227,10 @@ def run_frs_loop(
             request_ids = (message.chunk_id, message.request_id, message.action_index)
             if (ack.chunk_id, ack.request_id, ack.action_index) != request_ids:
                 raise RuntimeError("FRSSteerAck does not match its request")
-            if ack.status == "rejected":
-                LOGGER.warning("Skipping robot-rejected FRS action %s", request_ids)
+            if ack.status == "scheduled":
+                scheduled_times[ack.request_id] = ack.scheduled_timestamp
+            else:
+                LOGGER.warning("Skipping FRS action %s: %s", request_ids, ack.status)
 
 
 def run_config(config: Mapping[str, Any], config_path: Path, max_iterations_override: int | None = None) -> None:
